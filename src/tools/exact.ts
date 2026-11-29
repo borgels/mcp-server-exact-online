@@ -232,7 +232,7 @@ const text = (max: number) => z.string().trim().max(max);
 const year = z.number().int().min(1900).max(2200);
 const period = z.number().int().min(1).max(99);
 
-const itemLine = z.strictObject({
+const invoiceLine = z.strictObject({
   itemId: guid('The item (list_items).'),
   description: text(255).optional().describe('Line text (default the item’s).'),
   quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity (default 1).'),
@@ -247,8 +247,14 @@ const itemLine = z.strictObject({
   deliveryDate: dateSchema.optional().describe('Delivery date, YYYY-MM-DD.'),
   notes: text(4000).optional().describe('Notes on the line.'),
 });
-const itemLines = z.array(itemLine).min(1).max(200);
-const quotationLines = z.array(itemLine.extend({ optional: z.boolean().optional().describe('An optional line the customer may choose.') })).min(1).max(200);
+// Exact has no revenue account on an order line, and no project or delivery date on a quotation line.
+const orderLine = invoiceLine.omit({ glAccountId: true });
+const quotationLine = orderLine
+  .omit({ projectId: true, deliveryDate: true })
+  .extend({ optional: z.boolean().optional().describe('An optional line the customer may choose.') });
+const invoiceLines = z.array(invoiceLine).min(1).max(200);
+const orderLines = z.array(orderLine).min(1).max(200);
+const quotationLines = z.array(quotationLine).min(1).max(200);
 
 const entryLine = z.strictObject({
   glAccountId: guid('The general ledger account (list_gl_accounts).'),
@@ -654,7 +660,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       orderDate: dateSchema.optional().describe('Order date, YYYY-MM-DD.'),
       currency: currency.optional(),
       ...salesHeaderUpdate,
-      lines: itemLines,
+      lines: invoiceLines,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -849,7 +855,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       deliveryDate: dateSchema.optional().describe('Delivery date, YYYY-MM-DD.'),
       currency: currency.optional(),
       ...salesHeaderUpdate,
-      lines: itemLines,
+      lines: orderLines,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1352,7 +1358,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'exact_delete_time_transaction_draft',
     title: 'Delete draft time entry (Exact Online)',
-    description: `Delete a time entry that is a draft or rejected, checked right before the delete; one that is submitted or final is refused. ${WRITE_NOTE}`,
+    description: `Delete a time entry that is a draft, checked right before the delete; one that is rejected, submitted or final is refused. ${WRITE_NOTE}`,
     inputShape: { timeTransactionId: guid('The time entry.') },
     annotations: DELETE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,

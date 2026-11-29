@@ -718,22 +718,69 @@ describe('OAuth with the refresh token', () => {
     ]);
   });
 
-  it('renews the access token once on a 401 and sends again; a second 401 is an error', async () => {
+  it('renews the access token once on a 401 when Exact allows a renewal, and sends again; a second 401 is an error', async () => {
+    let now = 1_000_000;
     let unauthorised = 1;
     const { fetchImpl, tokenCalls, apiCalls } = oauthFetch(
       [() => tokenAnswer('access-token-first-000000'), () => tokenAnswer('access-token-second-00000')],
-      () => (unauthorised-- > 0 ? jsonResponse({}, 401) : { data: [] }),
+      () => {
+        if (unauthorised-- > 0) {
+          now += 571_000;
+          return jsonResponse({}, 401);
+        }
+        return { data: [] };
+      },
     );
-    const c = client(fetchImpl);
+    const c = client(fetchImpl, { now: () => now });
     await expect(c.get(P)).resolves.toEqual({ data: [] });
     expect(tokenCalls).toHaveLength(2);
     expect(apiCalls.map(call => call.auth)).toEqual(['Bearer access-token-first-000000', 'Bearer access-token-second-00000']);
 
-    const always = oauthFetch([() => tokenAnswer('access-token-first-000000')], () => jsonResponse({}, 401));
-    const error = await client(always.fetchImpl).get(P).catch((e: unknown) => e);
+    let later = 1_000_000;
+    const always = oauthFetch([() => tokenAnswer('access-token-first-000000')], () => {
+      later += 571_000;
+      return jsonResponse({}, 401);
+    });
+    const error = await client(always.fetchImpl, { now: () => later }).get(P).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ExactHttpError);
     expect((error as ExactHttpError).status).toBe(401);
     expect(always.apiCalls).toHaveLength(2);
+  });
+
+  it('does not renew after a 401 sooner than 570 s after the last renewal: the 401 is the answer', async () => {
+    let now = 1_000_000;
+    const { fetchImpl, tokenCalls, apiCalls } = oauthFetch([() => tokenAnswer('access-token-first-000000')], () => {
+      now += 60_000;
+      return jsonResponse({}, 401);
+    });
+    const error = await client(fetchImpl, { now: () => now }).get(P).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ExactHttpError);
+    expect((error as ExactHttpError).status).toBe(401);
+    expect(tokenCalls).toHaveLength(1);
+    expect(apiCalls).toHaveLength(1);
+  });
+
+  it('never sends the token request again after it may have reached Exact (5xx, 429, a dropped connection)', async () => {
+    const reset = () => {
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    };
+    for (const answer of [() => jsonResponse({}, 503), () => jsonResponse({}, 429), reset]) {
+      const { fetchImpl, tokenCalls, apiCalls } = oauthFetch([answer, () => tokenAnswer('access-token-second-00000')]);
+      const error = await client(fetchImpl).get(P).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(tokenCalls).toHaveLength(1);
+      expect(apiCalls).toHaveLength(0);
+    }
+  });
+
+  it('sends the token request again when the connection was refused before anything was sent', async () => {
+    const refused = () => {
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+    };
+    const { fetchImpl, tokenCalls, apiCalls } = oauthFetch([refused, () => tokenAnswer('access-token-second-00000')]);
+    await expect(client(fetchImpl).get(P)).resolves.toEqual({ data: [] });
+    expect(tokenCalls).toHaveLength(2);
+    expect(apiCalls).toHaveLength(1);
   });
 
   it('reports a refused refresh token with our own text and sends nothing to the API', async () => {

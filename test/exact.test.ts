@@ -315,7 +315,7 @@ describe('quotations and time', () => {
     expect(body).toEqual({ QuotationID: g(9) });
   });
 
-  it('changes or deletes a time entry only while it is a draft or rejected', async () => {
+  it('changes a time entry while it is a draft or rejected, and deletes it only as a draft', async () => {
     const TIME = '/project/TimeTransactions';
     const draft = fake({
       [`GET ${at(TIME, g(14))}`]: one({ ID: g(14), HourStatus: 1, Quantity: 2 }),
@@ -331,6 +331,15 @@ describe('quotations and time', () => {
     expect((await submitted.gw.callTool('update_time_transaction', { timeTransactionId: g(15), quantity: 1 })).isError).toBe(true);
     expect((await submitted.gw.callTool('delete_time_transaction_draft', { timeTransactionId: g(15) })).isError).toBe(true);
     expect(submitted.calls().map(call => call.method)).toEqual(['GET', 'GET']);
+
+    const rejected = fake({
+      [`GET ${at(TIME, g(16))}`]: one({ ID: g(16), HourStatus: 2, Quantity: 2 }),
+      [`PUT ${at(TIME, g(16))}`]: { status: 204 },
+    });
+    const fixed = await rejected.gw.callTool('update_time_transaction', { timeTransactionId: g(16), quantity: 1 });
+    expect(fixed.isError, texts(fixed).join(' ')).toBeUndefined();
+    expect((await rejected.gw.callTool('delete_time_transaction_draft', { timeTransactionId: g(16) })).isError).toBe(true);
+    expect(rejected.calls().some(call => call.method === 'DELETE')).toBe(false);
   });
 
   it('writes time only on a project or a customer', async () => {

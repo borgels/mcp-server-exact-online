@@ -178,7 +178,7 @@ describe('explicit gateway credentials', () => {
         grant_type: 'refresh_token',
         refresh_token: ENV_KEY,
         client_id: 'env-client',
-        client_secret: 'env-secret-0123456789',
+        client_secret: 'env-secret-0123456789', // gitleaks:allow (a test value, not a key)
       });
       expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
       return Response.json({ access_token: accessTokenFor(ENV_KEY), expires_in: '600' });

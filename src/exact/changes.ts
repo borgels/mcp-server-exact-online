@@ -163,9 +163,9 @@ export async function updateContact(client: UpstreamClient, input: Record<string
 }
 
 // ---------------------------------------------------------------------------
-// Lines shared by invoices, orders and quotations
+// Lines of invoices, orders and quotations: each takes only the fields Exact has on that kind of line.
 
-const ITEM_LINE_FIELDS = {
+const INVOICE_LINE_FIELDS = {
   itemId: 'Item',
   description: 'Description',
   quantity: 'Quantity',
@@ -179,11 +179,15 @@ const ITEM_LINE_FIELDS = {
   costUnit: 'CostUnit',
   deliveryDate: 'DeliveryDate',
   notes: 'Notes',
-  optional: 'Optional',
 } as const;
 
-function itemLines(lines: unknown): Json[] | undefined {
-  return Array.isArray(lines) ? lines.map(line => mapped(line as Record<string, unknown>, ITEM_LINE_FIELDS)) : undefined;
+const { glAccountId: _orderNoAccount, ...ORDER_LINE_FIELDS } = INVOICE_LINE_FIELDS;
+
+const { projectId: _quotationNoProject, deliveryDate: _quotationNoDelivery, ...QUOTATION_BASE } = ORDER_LINE_FIELDS;
+const QUOTATION_LINE_FIELDS = { ...QUOTATION_BASE, optional: 'Optional' } as const;
+
+function linesWith(lines: unknown, fields: Record<string, string>): Json[] | undefined {
+  return Array.isArray(lines) ? lines.map(line => mapped(line as Record<string, unknown>, fields)) : undefined;
 }
 
 const ENTRY_LINE_FIELDS = {
@@ -225,7 +229,7 @@ const INVOICE_FIELDS = {
 } as const;
 
 export async function createSalesInvoice(client: UpstreamClient, input: Record<string, unknown>): Promise<Json> {
-  const body = { ...mapped({ type: 8020, ...input }, INVOICE_FIELDS), SalesInvoiceLines: itemLines(input.lines) };
+  const body = { ...mapped({ type: 8020, ...input }, INVOICE_FIELDS), SalesInvoiceLines: linesWith(input.lines, INVOICE_LINE_FIELDS) };
   return { salesInvoice: createdRecord(await client.post(pathOf('salesInvoices'), body), 'InvoiceID') };
 }
 
@@ -340,7 +344,7 @@ const ORDER_FIELDS = {
 } as const;
 
 export async function createSalesOrder(client: UpstreamClient, input: Record<string, unknown>): Promise<Json> {
-  const body = { ...mapped(input, ORDER_FIELDS), SalesOrderLines: itemLines(input.lines) };
+  const body = { ...mapped(input, ORDER_FIELDS), SalesOrderLines: linesWith(input.lines, ORDER_LINE_FIELDS) };
   return { salesOrder: createdRecord(await client.post(pathOf('salesOrders'), body), 'OrderID') };
 }
 
@@ -381,7 +385,7 @@ const QUOTATION_FIELDS = {
 } as const;
 
 export async function createQuotation(client: UpstreamClient, input: Record<string, unknown>): Promise<Json> {
-  const body = { ...mapped(input, QUOTATION_FIELDS), QuotationLines: itemLines(input.lines) };
+  const body = { ...mapped(input, QUOTATION_FIELDS), QuotationLines: linesWith(input.lines, QUOTATION_LINE_FIELDS) };
   return { quotation: createdRecord(await client.post(pathOf('quotations'), body), 'QuotationID') };
 }
 
@@ -559,6 +563,8 @@ export async function updateProject(client: UpstreamClient, input: Record<string
 
 /** A time entry that is not submitted or final: it can be changed or deleted. */
 const TIME_EDITABLE = { 1: 'draft', 2: 'rejected' } as const;
+// A rejected entry has been through approval and has history: only a draft is deleted.
+const TIME_DELETABLE = { 1: 'draft' } as const;
 export const HOUR_STATUS = { draft: 1, submitted: 10 } as const;
 
 const TIME_FIELDS = {
@@ -595,7 +601,7 @@ export async function updateTimeTransaction(
 export async function deleteTimeTransactionDraft(client: UpstreamClient, input: { timeTransactionId: string }): Promise<Json> {
   // Read right before the delete: only a draft or a rejected entry, never one submitted or final.
   const current = await getOne(client, 'timeTransactions', input.timeTransactionId, 'timeTransactionId');
-  requireStatus(current, TIME_EDITABLE, 'time entry', 'deleted', 'HourStatus');
+  requireStatus(current, TIME_DELETABLE, 'time entry', 'deleted', 'HourStatus');
   await client.delete(keyPath(pathOf('timeTransactions'), input.timeTransactionId, 'timeTransactionId'));
   return { deleted: true, before: before(current, ['Date', 'Quantity', 'HourStatus', 'Project', 'Item']) };
 }

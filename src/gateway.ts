@@ -44,6 +44,12 @@ import {
  * EXACT_CLIENT_SECRET, EXACT_REFRESH_TOKEN or the URLs from the environment)
  * and redacts errors with its own secrets only.
  *
+ * Exact rotates the refresh token at every renewal and refuses a renewal
+ * sooner than 570 s after the last. The host keeps one instance per
+ * connection (refresh token) in the process and reuses it, and saves the
+ * token it gets from onRefreshToken before it creates another instance for
+ * that connection; two instances renewing the same refresh token lose it.
+ *
  * Instance policy (writes, disabled tools, audit) comes from the host when it
  * passes `policy`: that instance then reads none of EXACT_ENABLE_WRITES,
  * EXACT_DISABLED_TOOLS, EXACT_AUDIT_LOG or EXACT_ALLOW_CUSTOM_BASE_URL,

@@ -201,6 +201,10 @@ export const MAX_WRITE_BODY_BYTES = 10 * 1024 * 1024;
 
 /** Statuses on which a read is sent again. A change is never sent again (Exact has no idempotency key). */
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+// Failures where the request never left this machine.
+const NOT_SENT_NETWORK_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+// Exact refuses to renew an access token sooner than this after the last renewal.
+const MIN_RENEWAL_INTERVAL_MS = 570_000;
 /** Largest delay accepted by Node timers. */
 const MAX_TIMER_MS = 2_147_483_647;
 /** System error codes a network error may name: a fixed list, so no other text from a cause is ever shown. */
@@ -304,6 +308,8 @@ export class ExactClient implements UpstreamClient {
   readonly baseUrl: string;
   private readonly tokenUrl: string;
   private access?: { token: string; expiresAt: number };
+  // When the access token was last renewed: Exact refuses a renewal sooner than 570 s after the last one.
+  private lastRenewalAt = Number.NEGATIVE_INFINITY;
   private readonly retired: string[] = [];
   private pendingToken?: Promise<string>;
   private readonly fetchImpl: typeof fetch;
@@ -490,6 +496,7 @@ export class ExactClient implements UpstreamClient {
       while (this.retired.length > 2) this.redactor.removeSecret(this.retired.shift() as string);
     }
     this.access = { token, expiresAt: this.now() + expiresIn * 1000 };
+    this.lastRenewalAt = this.now();
     const rotated = value.refresh_token;
     if (typeof rotated === 'string' && /^[\x21-\x7e]{16,8192}$/.test(rotated) && rotated !== this.refreshToken) {
       // Exact rotates refresh tokens: the new one is used from now on, and both stay redacted.
@@ -600,7 +607,8 @@ export class ExactClient implements UpstreamClient {
             requestId: requestIdFrom(response.headers),
           });
         }
-        if (response.status === 401 && attempt === 1) {
+        // Renewed only when Exact allows it (570 s since the last renewal); else the 401 is the answer.
+        if (response.status === 401 && attempt === 1 && this.now() - this.lastRenewalAt >= MIN_RENEWAL_INTERVAL_MS) {
           await discardBody(response);
           return { unauthorised: true as const };
         }
@@ -638,8 +646,10 @@ export class ExactClient implements UpstreamClient {
     countsAgainstLimit: boolean,
     handle: (response: Response) => Promise<R>,
   ): Promise<R> {
-    // A read, or the token request (a POST that changes nothing in the administration), may be sent again.
-    const mayRetry = method === 'GET' || !countsAgainstLimit;
+    // A read may be sent again. The token request is sent again only when it never left this machine: Exact
+    // rotates the refresh token on every renewal, so a request that reached it may have used up the one we hold.
+    const isRead = method === 'GET';
+    const mayRetry = isRead || !countsAgainstLimit;
     let slept = 0;
 
     for (let attempt = 1; ; attempt += 1) {
@@ -654,7 +664,7 @@ export class ExactClient implements UpstreamClient {
           response = await this.fetchImpl(url, { ...init, redirect: 'manual', signal });
         } catch (error) {
           // A change that may have reached Exact is never sent again.
-          delayMs = canRetry && isTransientNetworkError(error) ? this.retryDelay(attempt, undefined, slept) : undefined;
+          delayMs = canRetry && (isRead ? isTransientNetworkError(error) : isNotSentError(error)) ? this.retryDelay(attempt, undefined, slept) : undefined;
           if (delayMs === undefined) {
             throw this.transportError(method, error);
           }
@@ -662,7 +672,7 @@ export class ExactClient implements UpstreamClient {
 
         if (response) {
           if (countsAgainstLimit) this.noteRateLimits(response.headers);
-          if (canRetry && RETRYABLE_STATUS.has(response.status) && !(response.status === 429 && limitReached(response.headers) === 'day')) {
+          if (canRetry && isRead && RETRYABLE_STATUS.has(response.status) && !(response.status === 429 && limitReached(response.headers) === 'day')) {
             delayMs = this.retryDelay(attempt, retryAfterMs(response.headers, this.now()), slept);
           }
           if (delayMs === undefined) {
@@ -676,7 +686,7 @@ export class ExactClient implements UpstreamClient {
               if (!isTransientNetworkError(error)) {
                 throw error;
               }
-              delayMs = canRetry ? this.retryDelay(attempt, undefined, slept) : undefined;
+              delayMs = canRetry && isRead ? this.retryDelay(attempt, undefined, slept) : undefined;
               if (delayMs === undefined) {
                 throw this.transportError(method, error);
               }
@@ -808,6 +818,18 @@ function isTransientNetworkError(error: unknown): boolean {
     return false;
   }
   return causeCodes(error.cause).some(code => TRANSIENT_NETWORK_CODES.has(code));
+}
+
+/**
+ * A connection that failed before anything was sent (refused, or the name not
+ * found): the only failures after which the token request is sent again.
+ */
+function isNotSentError(error: unknown): boolean {
+  if (!(error instanceof TypeError)) {
+    return false;
+  }
+  const codes = causeCodes(error.cause);
+  return codes.length > 0 && codes.every(code => NOT_SENT_NETWORK_CODES.has(code));
 }
 
 function causeCodes(cause: unknown, depth = 0): string[] {

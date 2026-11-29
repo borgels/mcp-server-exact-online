@@ -20,7 +20,7 @@ export const WRITE_TOOL_ANNOTATIONS = {
 
 /**
  * Tools that delete a draft (a sales invoice that is not processed, a draft
- * quotation, a time entry that is a draft or rejected). Each checks the
+ * quotation, a time entry that is a draft). Each checks the
  * record's status right before the delete.
  */
 export const DELETE_TOOL_ANNOTATIONS = {

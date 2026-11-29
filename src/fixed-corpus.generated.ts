@@ -282,7 +282,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Default VAT code on sales.",
   "Delete a quotation that is a draft (status 20), checked right before the delete; one that is open, printed or decided is refused. ",
   "Delete a sales invoice that is not processed (status 10 draft or 20 open: not booked and not sent from Exact), checked right before the delete; a processed invoice is refused. ",
-  "Delete a time entry that is a draft or rejected, checked right before the delete; one that is submitted or final is refused. ",
+  "Delete a time entry that is a draft, checked right before the delete; one that is rejected, submitted or final is refused. ",
   "Delete draft quotation (Exact Online)",
   "Delete draft time entry (Exact Online)",
   "Delete unprocessed sales invoice (Exact Online)",

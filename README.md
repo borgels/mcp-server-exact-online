@@ -1,41 +1,94 @@
-# mcp-server-example
+# mcp-server-exact-online
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for the Example API. It lets an MCP client (Claude or any other MCP-capable assistant) read data from the Example API and, when enabled, write to it.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for [Exact Online](https://www.exact.com), the online accounting and business software used widely in the Netherlands and Belgium. It lets an MCP client (Claude or any other MCP-capable assistant) read the relations, sales invoices, sales and purchase entries, sales and purchase orders, quotations, receivables and payables, general ledger, items, projects, time, documents, reports and payroll of one Exact Online administration (division) and, when enabled, do the everyday work in it: keep relations, contacts, items and projects, draft and process sales invoices, book purchase invoices, sales entries and journal entries, make sales orders and quotations, write time, and file documents.
 
-> This is an independent, unofficial project. It is not developed, endorsed or supported by &lt;Vendor&gt;.
+> This is an independent, unofficial project. It is not developed, endorsed or supported by Exact. It uses only Exact Online's public REST API.
 
-- Read-only by default; writes are opt-in per instance.
-- One set of upstream credentials per server instance; the server does no per-user authorization itself (see [Security model](#security-model)).
+- Read-only by default; writes are opt-in per instance. Which writes a person may make is the embedding host's decision; the server covers the API a bookkeeper, a salesperson, a project manager and the people who write time use every day.
+- Deletion is only of drafts, checked on the record right before the delete: a sales invoice that is not processed, a draft quotation, a time entry that is a draft. Nothing booked, processed, sent or with history is deleted. The chart of accounts, VAT codes, journals, bank accounts, users, roles and settings are read only or not touched. No tool pays anyone, no tool takes a receiver of money or mail, and bank details are neither shown nor sent, whatever the configuration.
+- One division per instance: every request is made in it (`/api/v1/{division}/...`), and no tool input can name another.
+- The customer's country site (`nl`, `be`, `de`, `uk`, `fr`, `es`) sets the API and token addresses.
 - Two transports: stdio for local clients, stateless streamable HTTP for containers and gateways.
 - Embeddable: the `./gateway` export exposes the same tools, validation, policy and audit to a host application.
-
-<!-- template:start -->
-## Using this template
-
-This repository is a GitHub template for TypeScript MCP servers: a minimal working server for a fictional upstream API (two read tools, one of them with a fixed answer form, and one write tool) with hardened transports, client, policy, audit, tests and release workflows. After creating a repository from it, run `node scripts/rename.mjs <name> [PREFIX]` and follow [docs/NEW-SERVER.md](docs/NEW-SERVER.md). The rename removes this section; the checklist stays. Nothing is published from the template repository, or from a generated repository before the rename.
-<!-- template:end -->
 
 ## Tools
 
 | Tool | Purpose |
 |---|---|
-| `example_get_item` | Fetch one item by id. |
-| `example_get_invoice` | Fetch one invoice by id, in a fixed form (dates ISO 8601, total as a decimal string with the currency). |
-| `example_create_item` *(write)* | Create an item. |
+| `exact_check_connection` | Whether Exact accepts the access and the connected user can open the administration; on failure a reason code and what to do. |
+| `exact_get_division` | The administration: number, name, country, currency, status, VAT and Chamber of Commerce number. |
+| `exact_list_accounts` / `exact_get_account` | Relations (customers, suppliers, prospects), by name or code. |
+| `exact_create_account` / `exact_update_account` *(write)* | Create or change a relation (no bank details); the change answers with the old values. |
+| `exact_list_contacts` / `exact_get_contact` | Contact persons at relations. |
+| `exact_create_contact` / `exact_update_contact` *(write)* | Add or change a contact person. |
+| `exact_list_sales_invoices` / `exact_get_sales_invoice` | Sales invoices and credit notes in the invoicing module, with lines. |
+| `exact_create_sales_invoice` *(write)* | Create a sales invoice or credit note with item lines; it stays open until processed. |
+| `exact_update_sales_invoice` *(write)* | Change header fields of an invoice that is not processed. |
+| `exact_process_sales_invoice` *(write)* | Process an invoice: Exact books it and makes the document, and with `sendEmail` e-mails it to the customer's own address (no receiver can be given). |
+| `exact_delete_sales_invoice_draft` *(delete)* | Delete an invoice that is not processed (status 10 or 20). |
+| `exact_list_sales_entries` / `exact_get_sales_entry` | Booked sales entries, with lines. |
+| `exact_create_sales_entry` *(write)* | Book a sales invoice or credit note directly in a sales journal. |
+| `exact_list_purchase_entries` / `exact_get_purchase_entry` | Booked purchase invoices and credit notes, with lines. |
+| `exact_create_purchase_entry` *(write)* | Book a purchase invoice or credit note from a supplier; pays no one. |
+| `exact_list_sales_orders` / `exact_get_sales_order` | Sales orders, with lines. |
+| `exact_create_sales_order` / `exact_update_sales_order` *(write)* | Create a sales order; change one that is open or partly delivered. |
+| `exact_list_purchase_orders` / `exact_get_purchase_order` | Purchase orders. |
+| `exact_list_quotations` / `exact_get_quotation` | Quotations, with lines. |
+| `exact_create_quotation` / `exact_update_quotation` *(write)* | Create a quotation; change one that is a draft or open. |
+| `exact_accept_quotation` / `exact_reject_quotation` *(write)* | Record the customer's decision; accepting can make a sales order or invoice. No e-mail is sent. |
+| `exact_delete_quotation_draft` *(delete)* | Delete a draft quotation. |
+| `exact_list_receivables` / `exact_list_payments` | What customers owe and what is owed to suppliers, invoice by invoice. Read only. |
+| `exact_get_aged_receivables` / `exact_get_aged_payables` | Outstanding amounts per relation by age group. |
+| `exact_list_transaction_lines` | The general ledger: booked lines of all journals. |
+| `exact_list_general_journal_entries` / `exact_get_general_journal_entry` | General (memorial) journal entries, with lines. |
+| `exact_create_general_journal_entry` *(write)* | Book a general journal entry; the lines must balance. |
+| `exact_list_bank_entries` | Bank statements booked in bank journals. Read only. |
+| `exact_list_gl_accounts` / `exact_list_vat_codes` / `exact_list_journals` / `exact_list_payment_conditions` | The chart of accounts, VAT codes, journals and payment conditions, read only (bank account numbers left out). |
+| `exact_list_items` / `exact_get_item` | Items. |
+| `exact_create_item` / `exact_update_item` *(write)* | Create or change an item. |
+| `exact_list_projects` / `exact_get_project` | Projects. |
+| `exact_create_project` / `exact_update_project` *(write)* | Create or change a project. |
+| `exact_list_time_transactions` | Time entries. |
+| `exact_create_time_transaction` / `exact_update_time_transaction` *(write)* | Write time on a project or customer as a draft or submitted; change a draft or rejected entry. |
+| `exact_delete_time_transaction_draft` *(delete)* | Delete a time entry that is a draft. |
+| `exact_list_documents` / `exact_get_document` / `exact_list_document_types` | Documents and the names and sizes of their files. |
+| `exact_create_document` / `exact_attach_file` *(write)* | File a document and attach a file to it (at most 7 MB). |
+| `exact_get_balance_sheet` / `exact_get_profit_and_loss` | Balances per account and period for a financial year (ReportingBalance). |
+| `exact_list_employees` / `exact_list_employments` | Employees and employments, read only; private details and identification numbers are not listed. |
+
+Every change to an existing record reads it first and checks its status: a processed, booked, sent or decided record is refused with our own text, and nothing is sent. A delete answers with `deleted` and the record's number and status under `before`. Answers keep Exact's field names, with Exact's dates (`/Date(...)/`) as ISO dates and OData's `__metadata` and links to related records left out. Lists give at most 60 records a page and a `nextPageToken` for the next.
+
+Not covered yet (see the repository's issues): changing the lines of a sales invoice, order or quotation after it is made; purchase invoices and purchase orders in the purchase module (create and change); bank and cash entries (create); downloading a file; sales item prices; subscriptions; payroll mutations; a helper that lists the divisions a connection can open.
+
+## Access to Exact Online
+
+The server uses Exact Online's OAuth 2.0 authorization code flow for an app registered in the Exact App Center:
+
+1. The integrator registers an app (a developer subscription with Exact is needed to connect other companies' administrations) with a redirect URI. The client id and secret are kept in the host's secret store or the server environment, never in a repository.
+2. A person with access to the administration signs in to Exact Online on their country site and gives the app consent.
+3. The host keeps the refresh token from that, the country site and the division (the administration's number, from `Me.CurrentDivision` or the Divisions list).
+
+The server exchanges the refresh token, with the client id and secret in the form body, at `https://start.exactonline.<country>/api/oauth2/token` for an access token of ten minutes, and renews it 30 seconds before it expires (Exact refuses a renewal sooner than 570 seconds after the last). **Exact hands out a new refresh token at every renewal, and the old one stops working**; a refresh token not used for 30 days expires. The server uses the new token at once and gives it to the host (`onRefreshToken` on the gateway), or writes it back to `EXACT_REFRESH_TOKEN_FILE`. A refresh token belongs to the user's consent and covers every division the user can open: a host should keep one renewal at a time per refresh token, so two instances (also for two divisions of the same consent) never renew the same one.
+
+## Data
+
+- **Nothing is stored.** The server keeps no answers, not even briefly in memory between calls. Only the access token lives in memory for its lifetime.
+- **Passed on only at the user's request.** Answers go only to the client of the person who called the tool.
+- **The audit log** (when enabled) holds ids, dates, codes and flags, never names, amounts or free text.
 
 ## Quick start
 
-Requires Node.js 22 or later and an API key for the Example API.
+Requires Node.js 22 or later, an Exact Online app and a connected administration (see [Access to Exact Online](#access-to-exact-online)).
 
 ```bash
-npx <npm-package>
+npx mcp-server-exact-online
 ```
 
 Or build from source:
 
 ```bash
-git clone https://github.com/borgels/mcp-server-example.git
-cd mcp-server-example
+git clone https://github.com/borgels/mcp-server-exact-online.git
+cd mcp-server-exact-online
 npm ci
 npm run build
 ```
@@ -43,9 +96,10 @@ npm run build
 Claude Code:
 
 ```bash
-claude mcp add example \
-  --env EXAMPLE_API_KEY=<key> --env EXAMPLE_BASE_URL=<base url> \
-  -- npx -y <npm-package>
+claude mcp add exact-online \
+  --env EXACT_REGION=nl --env EXACT_DIVISION=<division> --env EXACT_CLIENT_ID=<client id> \
+  --env EXACT_CLIENT_SECRET=<client secret> --env EXACT_REFRESH_TOKEN_FILE=<path to a file with the refresh token> \
+  -- npx -y mcp-server-exact-online
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -53,12 +107,15 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 ```json
 {
   "mcpServers": {
-    "example": {
+    "exact-online": {
       "command": "npx",
-      "args": ["-y", "<npm-package>"],
+      "args": ["-y", "mcp-server-exact-online"],
       "env": {
-        "EXAMPLE_API_KEY": "<key>",
-        "EXAMPLE_BASE_URL": "<base url>"
+        "EXACT_REGION": "nl",
+        "EXACT_DIVISION": "<division>",
+        "EXACT_CLIENT_ID": "<client id>",
+        "EXACT_CLIENT_SECRET": "<client secret>",
+        "EXACT_REFRESH_TOKEN_FILE": "<path to a file with the refresh token>"
       }
     }
   }
@@ -67,21 +124,21 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 
 ### Docker and HTTP
 
-Images are published to `ghcr.io/borgels/mcp-server-example`: `latest` and the commit SHA from `main`, and `vX.Y.Z` for release tags. The container serves streamable HTTP at `/mcp` on port 3000, plus an unauthenticated `GET /healthz`.
+Images are published to `ghcr.io/borgels/mcp-server-exact-online`: `latest` and the commit SHA from `main`, and `vX.Y.Z` for release tags. The container serves streamable HTTP at `/mcp` on port 3000, plus an unauthenticated `GET /healthz`.
 
 ```bash
 TOKEN=$(openssl rand -hex 32); echo "$TOKEN"
-docker run -d --name example-mcp -p 127.0.0.1:3000:3000 \
-  -e EXAMPLE_API_KEY=<key> \
-  -e EXAMPLE_BASE_URL=<base url> \
+docker run -d --name exact-mcp -p 127.0.0.1:3000:3000 \
+  -v exact-data:/data -e EXACT_REFRESH_TOKEN_FILE=/data/refresh-token \
+  -e EXACT_REGION=nl -e EXACT_DIVISION=<division> -e EXACT_CLIENT_ID=<client id> -e EXACT_CLIENT_SECRET=<client secret> \
   -e MCP_HTTP_TOKEN="$TOKEN" \
-  ghcr.io/borgels/mcp-server-example:latest
+  ghcr.io/borgels/mcp-server-exact-online:latest
 
-claude mcp add --transport http example http://127.0.0.1:3000/mcp \
+claude mcp add --transport http exact-online http://127.0.0.1:3000/mcp \
   --header "Authorization: Bearer $TOKEN"
 ```
 
-To keep an audit log in the container, mount a writable directory and point `EXAMPLE_AUDIT_LOG` into it (e.g. `-v example-audit:/audit -e EXAMPLE_AUDIT_LOG=/audit/audit.jsonl`); the image runs as the `node` user and `/app` is not writable.
+To keep an audit log in the container, mount a writable directory and point `EXACT_AUDIT_LOG` into it (e.g. `-v exact-audit:/audit -e EXACT_AUDIT_LOG=/audit/audit.jsonl`); the image runs as the `node` user and `/app` is not writable.
 
 Clients send `Authorization: Bearer <MCP_HTTP_TOKEN>`. The server will not start on a non-loopback address without a token of at least 32 characters. It does not terminate TLS; run it behind a reverse proxy or gateway that does.
 
@@ -93,20 +150,26 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXAMPLE_API_KEY` | – | **Required.** API key. |
-| `EXAMPLE_BASE_URL` | – | **Required.** Base URL of the API. Must be `https` (loopback `http` is allowed for local mocks). |
-| `EXAMPLE_ALLOW_CUSTOM_BASE_URL` | `false` | Allow a base URL outside the hosts the server expects, when such a list is configured. |
-| `EXAMPLE_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
-| `EXAMPLE_MAX_CONCURRENCY` | `4` | Maximum concurrent upstream requests. |
-| `EXAMPLE_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
+| `EXACT_DIVISION` | – | **Required.** The division (administration) number. |
+| `EXACT_REGION` | `nl` | The customer's country site: `nl`, `be`, `de`, `uk`, `fr` or `es`. |
+| `EXACT_CLIENT_ID` | – | **Required.** Client id of the Exact Online app. |
+| `EXACT_CLIENT_SECRET` | – | **Required.** Client secret of the Exact Online app. |
+| `EXACT_REFRESH_TOKEN` | – | The refresh token. Set this or `EXACT_REFRESH_TOKEN_FILE`. |
+| `EXACT_REFRESH_TOKEN_FILE` | – | A file that holds the refresh token; each new one is written back to it (owner-only). |
+| `EXACT_BASE_URL` | the region's site, e.g. `https://start.exactonline.nl` | Base URL of the API. Must be `https` on the region's site (loopback `http` is allowed for local mocks). |
+| `EXACT_TOKEN_URL` | `<base URL>/api/oauth2/token` | Token address. |
+| `EXACT_ALLOW_CUSTOM_BASE_URL` | `false` | Allow addresses other than the region's site. |
+| `EXACT_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
+| `EXACT_MAX_CALLS_PER_MINUTE` | `55` | Most requests in any 60 seconds (Exact allows 60 per division). |
+| `EXACT_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
 
 ### Access control
 
 | Variable | Default | Description |
 |---|---|---|
-| `EXAMPLE_ENABLE_WRITES` | `false` | Enable the write tools. |
-| `EXAMPLE_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `example_` prefix. |
-| `EXAMPLE_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids in clear text, free text hashed, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
+| `EXACT_ENABLE_WRITES` | `false` | Enable the write tools. |
+| `EXACT_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `exact_` prefix. |
+| `EXACT_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with GUIDs, dates, codes and flags in clear text, no free text or search, the number of lines of a document, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
 
 ### HTTP transport
 
@@ -122,92 +185,73 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 | `MCP_AUTH_FAILURE_LIMIT`, `MCP_AUTH_FAILURE_WINDOW_MS` | `20`, `60000` | Failed-authentication limit per client address; `0` disables it. |
 | `MCP_HTTP_ALLOW_UNAUTHENTICATED` | `false` | Permit a non-loopback bind without a token. Only for isolated networks. |
 
+## Rate limits and retries
+
+Exact Online allows 60 calls a minute and 5,000 calls a day per division, no parallel calls, at most 60 records per page, and blocks a key for a while after too many errors in an hour. The client sends one request at a time, at most 55 in any minute, and reads Exact's own counters (`X-RateLimit-Minutely-Remaining`, `X-RateLimit-Remaining` and their resets): while the minute is used up it waits when that fits in its retry budget, and while the day is used up it sends nothing and says so. Reads are retried on 429, 502, 503 and 504 and on transient network errors, honouring `Retry-After`, within a budget of 10 seconds, and never for the day limit. **A change is sent exactly once**: Exact has no idempotency key, so a change that got a 429, a 5xx, a timeout or a network error is never sent again, and the error says whether Exact may have made it.
+
 ## Embedding (`./gateway`)
 
 A host application can run the tools in-process instead of over MCP:
 
 ```ts
-import { createExampleGateway, exampleToolCatalog } from '<npm-package>/gateway';
+import { createExactGateway, exactToolCatalog } from 'mcp-server-exact-online/gateway';
 
-const gateway = createExampleGateway({ apiKey: tenant.apiKey, baseUrl: tenant.baseUrl });
-const result = await gateway.callTool('get_item', { itemId: 'i1' }, { caller: 'user@example.test' });
+const gateway = createExactGateway({
+  division: connection.division,
+  region: connection.region, // 'nl', 'be', 'de', 'uk', 'fr' or 'es'
+  clientId: app.clientId,
+  clientSecret: app.clientSecret,
+  refreshToken: connection.refreshToken,
+  onRefreshToken: token => saveForConnection(token),
+  policy: { enableWrites: true, disabledTools: [] },
+});
+const result = await gateway.callTool('list_sales_invoices', { status: 20 }, { caller: 'user-1' });
 ```
 
-- **Explicit credentials.** `apiKey` and `baseUrl` are required; a missing value throws when the gateway is created. A gateway never reads `EXAMPLE_API_KEY` or `EXAMPLE_BASE_URL` from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
-- **Several tenants in one process.** Create one gateway per set of credentials. Each instance redacts error text, tool results and audit records with its own key only; no secret is kept in a process-wide registry, and a dropped instance releases its key.
-- **Instance policy from the host.** Pass `policy` to `createExampleGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `EXAMPLE_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `EXAMPLE_ENABLE_WRITES`, `EXAMPLE_DISABLED_TOOLS`, `EXAMPLE_AUDIT_LOG` or `EXAMPLE_ALLOW_CUSTOM_BASE_URL`, so tenants in one process can have different settings. Without `policy` the instance uses the environment, like the MCP server. Each call runs in a scope of its own, so a call made from inside another instance's call never inherits its policy, sink or redactor, and every audit record is redacted as a whole with the instance's own key before the sink sees it. The limits (`EXAMPLE_TIMEOUT_MS`, ...) are still read from the environment and apply to every gateway in the process. Per-user and per-tenant authorization is the host's job.
-- **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON, as the MCP specification recommends (many clients read only the text). The JSON is built from the redacted result, so it holds exactly `structuredContent`. An error result has only its text, and, when the upstream API answered with an HTTP error, `failure: { httpStatus, requestId? }`: the status, and the vendor's request id from a response header (`REQUEST_ID_HEADERS` in `src/errors.ts`) only when it is a hex id of 8 to 64 characters (one run of hex digits, or groups of four or more joined by single hyphens, as in a UUID) and does not hold the shape of a personal number. A host can count failures from it without reading their text. Never the response body, the vendor's error code or message.
-- **Answers in a fixed form.** A tool that declares an output form (`outputSchema` in the catalog and on `gateway.tools`, JSON Schema with an object root) returns its data as `structuredContent` in exactly that form: amounts as decimal strings with exactly two decimals and an ISO 4217 currency code (or integers in minor units, named so, also for a currency with 0 or 3 decimals), dates as ISO 8601, a value the vendor did not give as `null`. A host can list the form to its clients and check each answer against it. Over MCP the server checks the answer itself before it sends `structuredContent`; one that does not fit is never refused, it goes on as text only behind a note that the call succeeded, marked as an error for the protocol only (a client with the form refuses a successful answer without `structuredContent`). A tool without a form passes the vendor's data on as before.
-- **Act as a person.** A host that has verified the person a call is made for passes `actAs: { email, name? }` in the call context (`src/act-as.ts`). A handler reads it with `currentActAs()` and makes the call's changes as the person's own user in the system, found by that email (a header or a user field, as the vendor documents it). When the person has no single active user there, or the key may not act for others, the handler throws `ActAsRefusedError` and the result is an error with `actAsRefused` (`no_user`, `not_permitted`) and a fixed text: a change is never made as the key's own user instead. A malformed `actAs` refuses the call (`invalid`) before anything is sent. Whether a read also goes as the person is decided per server and written in its README. The server adds the email to no audit record, text or field of its own; data the system returns is passed on as it is. Only an absent `actAs` means no person (`null` is refused). Without `actAs` every call runs as the key's own user. The example API has no users, so the example tools only carry the context; see a server with users (for example Zammad's `From` header) for a full implementation.
-- **Tool catalog.** `exampleToolCatalog` is a frozen list of every tool: `name` (without the `example_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `outputSchema` (JSON Schema, only on a tool with a fixed answer form), `broad` (true when a tool can read more than its name says, so a host gives it only to roles that may read everything) and `upstream`, the API requests the tool may make (`access`, `method` and path template). It is generated from the same tool table as the MCP server, so it cannot drift from the registered tools. `exampleGatewayTools` holds the same definitions without `upstream` and `broad`; `gateway.tools` lists those enabled on the instance.
+- **Explicit credentials.** `division`, `region`, `clientId`, `clientSecret` and `refreshToken` are required; a missing value throws when the gateway is created. The secrets pass key admission. A gateway never reads `EXACT_*` credentials or addresses from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
+- **Save every new refresh token.** Exact rotates the refresh token at every renewal; `onRefreshToken` is called with the new one as soon as Exact hands it out (the call does not wait for a promise it returns, and a callback that fails does not fail the call). A host that does not save it loses the connection.
+- **One instance per connection.** Keep one gateway instance per refresh token in the process and reuse it for every call, and save the token from `onRefreshToken` before you create a new instance for that connection (for example after a restart). Exact refuses a renewal sooner than 570 seconds after the last one, so a second instance with the same refresh token cannot renew it, and one that renews with an old token loses the connection.
+- **Several tenants in one process.** Create one gateway per division; divisions that share a consent share its refresh token, so renew it for one of them at a time. The limits of calls are per instance. Each instance redacts error text, tool results and audit records with its own secrets only; no secret is kept in a process-wide registry, and a dropped instance releases them.
+- **Instance policy from the host.** Pass `policy` to `createExactGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `EXACT_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `EXACT_ENABLE_WRITES`, `EXACT_DISABLED_TOOLS`, `EXACT_AUDIT_LOG` or `EXACT_ALLOW_CUSTOM_BASE_URL`. Each call runs in a scope of its own, and every audit record is redacted as a whole with the instance's own secrets before the sink sees it. The limits (`EXACT_TIMEOUT_MS`, ...) are still read from the environment. Per-user and per-tenant authorization is the host's job.
+- **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON. An error result has only its text, and, when Exact answered with an HTTP error (or a redirect, which is refused), `failure: { httpStatus, requestId? }`. Never the response body, Exact's error code or message.
+- **Changes for a host log.** `resolveExactChange(tool, input)` (and `gateway.resolveChange`) says what a write will change before it is sent: the action (`create`, `update`, `delete`, `process`, `book`, `accept`, `reject`, `attach`), the record and only GUIDs, dates, numbers, codes, counts, flags and the names of changed fields, never names, amounts or texts. No tool moves money, so `movesMoney` and `requiresConfirmation` are false for all.
+- **Tool catalog.** `exactToolCatalog` is a frozen list of every tool: `name` (without the `exact_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `broad` (false for every tool here), `requiresConfirmation`, `change` and `upstream`, the API requests the tool may make (`access`, `method` and path template, `{division}` being the instance's own). It is generated from the same tool table as the MCP server.
 
 ## Threat model
 
-What this server guarantees about the API key, and what it does not. It is
-the yardstick for every change that touches errors, results or audit.
+What this server guarantees about the secrets (client secret, refresh token, access token), and what it does not. It is the yardstick for every change that touches errors, results or audit.
 
-**Scope.** Guarantees (a), (b) and (c) apply to the embeddable gateway
-(`./gateway`), the surface a multi-tenant host uses. The standalone MCP
-server, configured from the environment for one key, keeps best-effort
-redaction: its errors and audit records are redacted with its key, but it is
-not held to these guarantees.
+**Scope.** Guarantees (a), (b) and (c) apply to the embeddable gateway (`./gateway`), the surface a multi-tenant host uses. The standalone MCP server, configured from the environment for one division, keeps best-effort redaction: its errors and audit records are redacted with its secrets, but it is not held to these guarantees.
 
 **Guaranteed:**
 
-- **(a) The key never reaches anything persisted or shared:** audit sinks and
-  the audit log file, logs, error texts, export hooks or files. Errors are
-  our own texts; audit records and everything a gateway instance returns are
-  redacted with the instance's own key before they leave it.
-- **(b) No vendor-controlled free text in errors.** An error carries our own
-  fixed text, the HTTP status, numbers we parse (Retry-After), and codes from
-  a fixed list we wrote down; never a response body, a vendor message or
-  code, a redirect's `Location`, a type or field name from the vendor, or
-  the message of an error thrown while reading a response. A failure kept
-  inside an otherwise returned result is the status or a fixed text as well.
-  Errors never quote the key, the configured address or a refused configuration value (a timeout names its limit in milliseconds).
-- **(c) Results go only to the tenant whose key it is.** One gateway
-  instance per tenant; every call runs in a scope of its own; nothing about a
-  tenant is kept in process-wide state. The MCP server serves one key.
+- **(a) The secrets never reach anything persisted or shared:** audit sinks and the audit log file, logs, error texts, export hooks or files. Errors are our own texts; audit records and everything a gateway instance returns are redacted with the instance's own secrets before they leave it.
+- **(b) No vendor-controlled free text in errors.** An error carries our own fixed text, the HTTP status, numbers we parse (Retry-After), and codes from a fixed list we wrote down (the rate limit that was reached, a record status); never a response body, a vendor message or code, a redirect's `Location`, or the message of an error thrown while reading a response. The outcome texts of processing an invoice or deciding a quotation are reduced to flags. Errors never quote a configuration value.
+- **(c) Results go only to the tenant whose credentials they are.** One gateway instance per division; the division is fixed when it is created and is put in every request path by the client; every call runs in a scope of its own; nothing about a tenant is kept in process-wide state.
 
-**Not guaranteed (residual risk):** a vendor that deliberately echoes the
-customer's own key back in data. Results are redacted on a best-effort
-basis: the exact key, its URL- and JSON-encoded forms and any piece of it of
-6 characters or more, in strings, object keys and the string form of
-numbers and booleans, are replaced by `"‹redacted›"` before anything is
-serialised. A key that comes back otherwise transformed (split into pieces
-shorter than 6 characters, reversed, re-encoded, hashed) is not recognised.
-Such data reaches only the tenant whose key it is, which already holds the
-key. **What leaves a gateway holds no piece of the key.** This is checked at
-the sink, not inferred from our texts: every output is checked in its final
-form, and one that holds a piece of 6 characters of the key (or of one of
-its encoded forms) is replaced by a fixed fallback. The outputs are the tool
-list, every tool result as a whole (outer fields such as `isError`
-included), audit records and stderr lines, and construction errors. A result becomes a fixed
-"withheld" error, an audit record or line becomes a fixed one, and a
-construction error becomes the fixed refusal. Every error a gateway throws is a fresh error in final form: no `cause`, a `stack` of only `name: message` (no frames, paths or function names), and name, message and stack masked against the secret. The fallbacks are a small,
-closed set (`src/fallbacks.ts`), and a key that shares a piece with any of
-them, or with the tool list, is refused when the gateway is created.
+**Not guaranteed (residual risk):** a vendor that deliberately echoes a secret back in data. Results are redacted on a best-effort basis: the exact secret, its URL- and JSON-encoded forms and any piece of it of 6 characters or more, in strings, object keys and the string form of numbers and booleans, are replaced by `"‹redacted›"` before anything is serialised. A secret that comes back otherwise transformed is not recognised. **What leaves a gateway holds no piece of a secret**: every output (the tool list, every result as a whole, audit records and stderr lines, construction errors) is checked in its final form and replaced by a fixed fallback (`src/fallbacks.ts`) when it holds one.
 
-**Key admission.** Every key is a secret the vendor issues. A gateway
-accepts only printable ASCII (0x21-0x7E) of at least 16 characters, checked
-before anything is built from the key. As a cheap first filter it also
-refuses a key that shares a piece of 6 characters with a string literal in
-`src/` (`src/fixed-corpus.generated.ts`, kept up to date by a test). The
-refusal is a fixed text that never repeats the key. The standalone MCP server applies the same redaction to errors
-and audit records on a best-effort basis; its successful results are passed
-on as the API returned them.
+**Key admission.** A gateway accepts only secrets of printable ASCII (0x21-0x7E) of at least 16 characters that share no piece of 6 characters with a string literal in `src/` (`src/fixed-corpus.generated.ts`, kept up to date by a test). The refusal is a fixed text that never repeats the secret.
 
 ## Security model
 
-- **One shared identity.** Every caller acts with the rights of the configured API key. Give it the least rights that work and rotate it regularly.
-- **Per-user authorization belongs in front of the server.** The server checks a single bearer token and does not know the end user. For multi-user use, run it behind an identity-aware gateway that decides which users may call which tools, holds the bearer token, and is the only network path to the server. Hosts can also embed the tools through the `./gateway` module export and pass the caller identity into the audit log.
-- **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees everything the API key can see. To separate data, run several instances with different keys.
-- **Writes are off by default.** Write tools are annotated as destructive so clients can ask for confirmation. Read-only tools get a client that refuses non-GET requests. When `EXAMPLE_AUDIT_LOG` is set, a write tool does not run unless its start record is written; without it there is no audit record.
-- **Upstream content is untrusted input.** Data returned by the API may be written by anyone with access to it. Tool results label it as data; clients that combine this server with other tools should treat it accordingly.
-- **The API key stays on the API origin.** Redirects are never followed, the base URL must use `https`, and error messages and audit records are redacted (by each instance, with that instance's key) and size-capped. See the threat model above for what is and is not guaranteed.
+- **One shared identity.** Every caller acts with the rights of the Exact Online user who gave consent. Writes are limited to those in the tool table, and the client refuses any other write path (`ALLOWED_WRITES`) and any write body with bank details or a division (`writeBodyRefusal`) before it is sent.
+- **Per-user authorization belongs in front of the server.** The server checks a single bearer token and does not know the end user. For multi-user use, run it behind an identity-aware gateway that decides which users may call which tools, or embed the tools through `./gateway` and pass the caller identity into the audit log.
+- **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees everything the connection can see in the division.
+- **Writes are off by default.** Write tools are annotated as writes (not read-only); the delete tools are also annotated as destructive and check the record right before the delete. Read-only tools get a client that refuses non-GET requests. When `EXACT_AUDIT_LOG` is set, a write tool does not run unless its start record is written.
+- **Upstream content is untrusted input.** Data returned by the API may be written by anyone with access to the administration, and by customers and suppliers. Tool results label it as data.
+- **Tokens stay on Exact's site.** Redirects are never followed, the addresses must use `https` on the region's `start.exactonline.*` host, and error messages and audit records are redacted and size-capped.
 - **The HTTP transport fails closed.** It refuses to start on a non-loopback address or with any origin allowed unless a token is set, compares tokens in constant time, throttles failed authentication per client address, checks `Origin` and `Host` (DNS rebinding), and caps request bodies.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Sources
+
+Everything here is built from Exact Online's public documentation; no Exact account was used to build it, and the tests run against a fake Exact Online with answers shaped as documented.
+
+- The REST API reference: <https://start.exactonline.nl/docs/HlpRestAPIResources.aspx> and the page of each resource (`HlpRestAPIResourcesDetails.aspx?name=...`).
+- OAuth 2.0, limits and the App Center: Exact's developer knowledge base, <https://support.exactonline.com/community/s/knowledge-base>.
+- Developer terms: Exact Online Connectivity Terms and Conditions.
 
 ## Development
 
@@ -223,8 +267,11 @@ Project layout:
 
 | Path | Contents |
 |---|---|
-| `src/tools/example.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
-| `src/example/` | Upstream client, API calls, policy, audit, tool annotations. |
+| `src/tools/exact.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
+| `src/exact/resources.ts` | The collections, the reads, the OData filters and how every answer is cleaned. |
+| `src/exact/changes.ts` | The changes, with the status checks before each. |
+| `src/exact/client.ts` | Upstream client: OAuth, regions, the division in every path, allowed writes, rate limits, retries. |
+| `src/exact/` | Policy, audit, tool annotations, value rules. |
 | `src/transports/` | stdio and HTTP entry points; HTTP auth, origin and host checks. |
 | `src/gateway.ts` | Embeddable entry point (`./gateway` export). |
 | `src/config-env.ts` | Validated environment readers. |
@@ -233,7 +280,7 @@ Project layout:
 
 1. Bump the version in `package.json`, `server.json` (`version` and the npm package `version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
 2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing (no stored token; npm adds provenance when the repository is public), then publishes `server.json` to the MCP Registry. Versions already on npm or in the registry are skipped, so a failed run can be re-run. Pre-release tags (`vX.Y.Z-rc.1`) go to the npm dist-tag `next` and not to the registry. `publish.yml` pushes the `vX.Y.Z` image.
+3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing, then publishes `server.json` to the MCP Registry. `publish.yml` pushes the `vX.Y.Z` image.
 
 The first version of a new package is published by hand; see the header of `.github/workflows/release.yml` (and [docs/NEW-SERVER.md](docs/NEW-SERVER.md)).
 

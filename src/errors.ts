@@ -51,7 +51,7 @@ const BASE_PATTERNS: readonly RegExp[] = [
   headerPattern('x-api-key'),
   // Any scheme word (Bearer, Basic, Token, ...) followed by the credentials.
   /["']?authorization["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?[^"',\s}]+/gi,
-  /(apiKey|EXAMPLE_API_KEY|api_key|access_token)["']?\s*[:=]\s*["']?[^"',\s}]+/gi,
+  /(refreshToken|refresh_token|EXACT_REFRESH_TOKEN|clientSecret|client_secret|EXACT_CLIENT_SECRET|apiKey|EXACT_API_KEY|access_token|api_key|password)["']?\s*[:=]\s*["']?[^"',\s}]+/gi,
 ];
 
 /**
@@ -62,7 +62,21 @@ const BASE_PATTERNS: readonly RegExp[] = [
  * runs several tenants in one process never mixes their keys, and a tenant's
  * key is released with its instance. There is no process-wide registry.
  */
+/**
+ * The URL-encoded form of a value. encodeURIComponent throws on a lone
+ * surrogate (text that is not valid UTF-16); such a value is encoded as its
+ * well-formed copy instead, so registering a secret never throws.
+ */
+function uriForm(value: string): string {
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return encodeURIComponent(value.replace(/[\uD800-\uDFFF]/g, '\uFFFD'));
+  }
+}
+
 export class SecretRedactor {
+  private readonly values = new Set<string>();
   private readonly secrets = new Set<string>();
   private readonly fragments = new Set<string>();
   private readonly patterns: RegExp[] = [...BASE_PATTERNS];
@@ -72,12 +86,28 @@ export class SecretRedactor {
     if (!value || value.length < MIN_SECRET_LENGTH) {
       return this;
     }
-    for (const form of new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)])) {
+    this.values.add(value);
+    for (const form of new Set([value, uriForm(value), JSON.stringify(value).slice(1, -1)])) {
       this.secrets.add(form);
       for (let i = 0; i + FRAGMENT_LENGTH <= form.length; i += 1) {
         this.fragments.add(form.slice(i, i + FRAGMENT_LENGTH));
       }
     }
+    return this;
+  }
+
+  /**
+   * Stop redacting a value that is no longer a secret of this instance (an
+   * access token that was replaced). The other secrets, and their pieces,
+   * stay.
+   */
+  removeSecret(value: string): this {
+    if (!this.values.delete(value)) return this;
+    const remaining = [...this.values];
+    this.values.clear();
+    this.secrets.clear();
+    this.fragments.clear();
+    for (const secret of remaining) this.addSecret(secret);
     return this;
   }
 
@@ -157,12 +187,14 @@ function applyPatterns(value: string, patterns: readonly RegExp[]): string {
   );
 }
 
-/** Our own guidance per HTTP status. Replace or extend with the vendor's documented statuses. */
+/** Our own guidance per HTTP status. Nothing of the response body (Exact's error message) is used. */
 const STATUS_HINTS: Record<number, string> = {
-  401: 'The API key was rejected (invalid or expired). The server operator must renew EXAMPLE_API_KEY.',
-  403: 'The API key has no access to this resource. Retrying will not help.',
-  404: 'The object was not found, or the API key has no access to it. Check the ids.',
-  429: 'The upstream API is throttling requests. Wait and retry later.',
+  400: 'Exact Online refused the input (a required field missing, a status that does not allow it, or a value Exact does not accept). Check the ids, codes, dates and amounts.',
+  401: "Exact Online did not accept the app's access, also after a new access token. A person with access to the administration connects it to the app again.",
+  403: "Exact Online refused access: the user who connected the administration lacks the rights for this, or the administration's Exact package does not include it. Retrying will not help.",
+  404: 'The record was not found in this administration. Check the ids.',
+  429: 'Exact Online is throttling requests (60 a minute and 5,000 a day per administration). Wait and retry later.',
+  503: 'Exact Online is not available right now (maintenance). Retry later.',
 };
 
 /**
@@ -170,7 +202,7 @@ const STATUS_HINTS: Record<number, string> = {
  * Retry-After and the vendor's request id (only in the form such ids have,
  * see requestIdFrom), nothing from the response body: the message is our own.
  */
-export class ExampleHttpError extends Error {
+export class ExactHttpError extends Error {
   readonly status: number;
   readonly url: string;
   /** Seconds to wait, parsed from Retry-After; undefined when absent or malformed. */
@@ -178,9 +210,14 @@ export class ExampleHttpError extends Error {
   /** The vendor's own id for the request, when a response header gives one as a UUID or hex id. */
   readonly requestId?: string;
 
-  constructor(input: { status: number; url: string; retryAfter?: string; requestId?: string }) {
-    super(httpErrorMessage(input.status, input.retryAfter));
-    this.name = 'ExampleHttpError';
+  /** On a 429 only: which of Exact's limits was reached, from its rate limit headers (a fixed list). */
+  readonly rateLimit?: RateLimitProblem;
+
+  constructor(input: { status: number; url: string; retryAfter?: string; requestId?: string; rateLimitProblem?: string | null }) {
+    const rateLimit = input.status === 429 ? rateLimitProblem(input.rateLimitProblem) : undefined;
+    super(httpErrorMessage(input.status, input.retryAfter, rateLimit));
+    this.rateLimit = rateLimit;
+    this.name = 'ExactHttpError';
     this.status = input.status;
     this.url = describeUrl(input.url);
     const retryMs = parseRetryAfterMs(input.retryAfter);
@@ -194,6 +231,7 @@ export class ExampleHttpError extends Error {
  * header in front when it has one.
  */
 export const REQUEST_ID_HEADERS: readonly string[] = [
+  'exact-correlation-id',
   'x-request-id',
   'request-id',
   'x-correlation-id',
@@ -242,8 +280,28 @@ export interface FailureMetadata {
 }
 
 /**
- * A redirect the upstream API answered with, refused by the client. The message is our own (method and status,
- * never the Location, which is the vendor's text); the status and request id are kept for failureMetadata.
+ * The token endpoint refused the app's credentials (HTTP 400 or 401): our own text, nothing of the answer. It keeps
+ * the status and the token service's request id (only in the form such ids have).
+ */
+export class ExactTokenError extends Error {
+  readonly status: number;
+  /** The token service's own id for the request, when a response header gives one as a UUID or hex id. */
+  readonly requestId?: string;
+  constructor(status: number, requestId?: string) {
+    super(
+      `Exact refused the app's access (HTTP ${status}). The access may have been withdrawn or have expired; ` +
+        'a person with access to the administration connects it to the app again.',
+    );
+    this.name = 'ExactTokenError';
+    this.status = status;
+    this.requestId = vendorRequestId(requestId);
+  }
+}
+
+/**
+ * A redirect from the upstream API that the client refused to follow. The API answered with this 3xx status, so it
+ * is an HTTP failure of the vendor's and carries the status and request id like an HTTP error. The message is our own
+ * (never the Location, which is the vendor's text).
  */
 export class UpstreamRedirectError extends Error {
   readonly status: number;
@@ -263,19 +321,36 @@ export class UpstreamRedirectError extends Error {
  * refused, gives its status and request id.
  */
 export function failureMetadata(error: unknown): FailureMetadata | undefined {
-  if (!(error instanceof ExampleHttpError) && !(error instanceof UpstreamRedirectError)) return undefined;
+  const fromUpstream =
+    error instanceof ExactHttpError || error instanceof ExactTokenError || error instanceof UpstreamRedirectError;
+  if (!fromUpstream) return undefined;
   const status = error.status;
   if (!Number.isInteger(status) || status < 100 || status > 599) return undefined;
   const requestId = vendorRequestId(error.requestId);
   return requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId };
 }
 
-/** The whole text of an HTTP error: status, our hint, and a parsed Retry-After in seconds. */
-export function httpErrorMessage(status: number, retryAfter?: string): string {
+/** Exact's limits, as its X-RateLimit-Minutely-Remaining and X-RateLimit-Remaining headers show them. */
+export type RateLimitProblem = 'minute' | 'day';
+
+const RATE_LIMIT_TEXT: Record<RateLimitProblem, string> = {
+  minute: 'The limit of 60 calls a minute for this administration was reached.',
+  day: 'The limit of calls a day for this administration was reached; it resets within 24 hours.',
+};
+
+/** The limit named, when it is one of the fixed values; anything else is dropped. */
+export function rateLimitProblem(value: string | null | undefined): RateLimitProblem | undefined {
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return Object.hasOwn(RATE_LIMIT_TEXT, name) ? (name as RateLimitProblem) : undefined;
+}
+
+/** The whole text of an HTTP error: status, our hint, which limit was reached, and a parsed Retry-After in seconds. */
+export function httpErrorMessage(status: number, retryAfter?: string, rateLimit?: RateLimitProblem): string {
   const retryMs = parseRetryAfterMs(retryAfter);
   return [
-    `Example API request failed with HTTP ${status}`,
+    `Exact API request failed with HTTP ${status}`,
     Object.hasOwn(STATUS_HINTS, status) ? STATUS_HINTS[status] : undefined,
+    rateLimit === undefined ? undefined : RATE_LIMIT_TEXT[rateLimit],
     retryMs === undefined ? undefined : `retry-after=${Math.ceil(retryMs / 1000)}s`,
   ]
     .filter(Boolean)
@@ -353,13 +428,13 @@ export function redactDeep(value: unknown, redactor?: SecretRedactor, depth = 0)
  * fixed text. Never the error's own message.
  */
 export function nestedFailureText(error: unknown): string {
-  if (error instanceof ExampleHttpError) {
-    return `Example API request failed with HTTP ${error.status}`;
+  if (error instanceof ExactHttpError) {
+    return `Exact API request failed with HTTP ${error.status}`;
   }
   if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-    return 'Example API request timed out.';
+    return 'Exact API request timed out.';
   }
-  return 'Example API request failed.';
+  return 'Exact API request failed.';
 }
 
 /** Keys whose value is a failure context: anything inside that carries an error or a message is a failure. */
@@ -374,8 +449,8 @@ function failureEntry(value: unknown): { status?: number; message: string } {
   const status =
     typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>).status : undefined;
   return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
-    ? { status, message: `Example API request failed with HTTP ${status}` }
-    : { message: 'Example API request failed.' };
+    ? { status, message: `Exact API request failed with HTTP ${status}` }
+    : { message: 'Exact API request failed.' };
 }
 
 /** A failure list: every element (an object with any fields, a text, a list) becomes a failureEntry. */
@@ -420,8 +495,8 @@ export function nestedFailuresAsStatus(value: unknown, depth = 0, context = fals
   const present = (field: string) => Object.hasOwn(record, field) && record[field] !== null && record[field] !== undefined;
   if (failedStatus || present('error') || (context && FAILURE_FIELDS.some(present))) {
     return failedStatus
-      ? { status, error: `Example API request failed with HTTP ${status}` }
-      : { error: 'Example API request failed.' };
+      ? { status, error: `Exact API request failed with HTTP ${status}` }
+      : { error: 'Exact API request failed.' };
   }
   return Object.fromEntries(
     Object.entries(record).map(([key, entry]) => [

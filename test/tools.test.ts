@@ -162,7 +162,8 @@ describe('write gate beyond annotations', () => {
     const tool = EXACT_TOOLS.find(t => t.name === 'exact_get_item')!;
     const original = tool.handler;
     tool.handler = async () => {
-      throw new Error('failed: key test-api-key, header Authorization: Bearer other-secret, {"refresh_token":"third-secret"}'); // gitleaks:allow (test values, not keys)
+      // The client's whole refresh token: only a whole secret is matched in an error text.
+      throw new Error('failed: key test-api-key-0001, header Authorization: Bearer other-secret, {"refresh_token":"third-secret"}'); // gitleaks:allow (test values, not keys)
     };
     try {
       const { mcpClient } = await connect();
@@ -170,7 +171,7 @@ describe('write gate beyond annotations', () => {
       expect(result.isError).toBe(true);
       const text = texts(result).join(' ');
       expect(text).toContain('‹redacted›');
-      for (const secret of ['test-api-key', 'other-secret', 'third-secret']) {
+      for (const secret of ['test-api-key-0001', 'other-secret', 'third-secret']) {
         expect(text).not.toContain(secret);
       }
     } finally {

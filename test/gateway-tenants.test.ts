@@ -28,7 +28,7 @@ afterEach(() => {
 
 /** Placeholder credentials, built at runtime: long enough to be redacted by value. */
 const fakeKey = (label: string) => `${label}-${'x'.repeat(12)}`;
-// Keys with no piece of six characters in common: the redactor also removes any such piece of its own key.
+// Keys with no piece of six characters in common: an audit record also has any such piece of its own key redacted.
 const KEY_A = 'omega-0123456789-kq'; // gitleaks:allow (a test value, not a key)
 const KEY_B = 'bravo-zyxwvutsrq-MP';
 const ENV_KEY = 'envkey-ABCDEFGHIJ-77'; // gitleaks:allow (a test value, not a key)
@@ -245,12 +245,12 @@ describe('per-instance redaction', () => {
     const tool = EXACT_TOOLS.find(t => t.name === 'exact_get_item')!;
     const original = tool.handler;
     tool.handler = async () => {
-      throw new Error('failed with test-api-key');
+      throw new Error('failed with test-api-key-0001');
     };
     try {
       const { mcpClient } = await connect();
       const result = await mcpClient.callTool({ name: 'exact_get_item', arguments: { itemId: g(12) } });
-      expect(texts(result).join(' ')).not.toContain('test-api-key');
+      expect(texts(result).join(' ')).not.toContain('test-api-key-0001');
     } finally {
       tool.handler = original;
     }

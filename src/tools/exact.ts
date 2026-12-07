@@ -1633,7 +1633,7 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
           // Central redaction with this instance's secrets: no error text reaches the client unredacted.
           result = { isError: true, content: [{ type: 'text' as const, text: formatUnknownError(error, client.redactor) }] };
         }
-        // The same last check as the gateway: a result that still holds a piece of the token is withheld whole.
+        // The same last check as the gateway: a result that still holds a whole secret is withheld whole.
         return leaksSecret(result, client.redactor) ? withheldResult() : result;
       },
     );

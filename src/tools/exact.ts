@@ -53,7 +53,9 @@ import {
   deleteSalesInvoiceDraft,
   deleteTimeTransactionDraft,
   HOUR_STATUS,
+  OPEN_ITEM_KINDS,
   processSalesInvoice,
+  registerPayment,
   rejectQuotation,
   updateAccount,
   updateContact,
@@ -98,9 +100,10 @@ export interface RedactingClient extends UpstreamClient {
 /**
  * What a write tool does. `process` books a sales invoice (and e-mails it to
  * the customer's own address when asked); `book` enters a sales, purchase or
- * general journal entry. None moves money.
+ * general journal entry; `register` records in the books that an open invoice
+ * was paid. None moves money.
  */
-export type ExactChangeAction = 'create' | 'update' | 'delete' | 'process' | 'book' | 'accept' | 'reject' | 'attach';
+export type ExactChangeAction = 'create' | 'update' | 'delete' | 'process' | 'book' | 'register' | 'accept' | 'reject' | 'attach';
 
 /** The kind of record a write tool touches. */
 export type ExactChangeRecord =
@@ -116,7 +119,8 @@ export type ExactChangeRecord =
   | 'project'
   | 'time_transaction'
   | 'document'
-  | 'attachment';
+  | 'attachment'
+  | 'payment';
 
 /**
  * The type a logged value must have; anything else is left out of the values.
@@ -147,7 +151,8 @@ export interface ExactChangeSpec {
   readonly record: ExactChangeRecord;
   /**
    * Always false: no tool pays anyone or moves money. Processing an invoice books it and e-mails it to the
-   * customer's own address in Exact; no tool takes a receiver of money or mail.
+   * customer's own address in Exact; registering a payment records one that has happened, in the books only; no tool
+   * takes a receiver of money or mail.
    */
   readonly movesMoney: false;
   readonly logFields: readonly ExactLogField[];
@@ -1018,7 +1023,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   }),
 
   // -------------------------------------------------------------------------
-  // Open items, payments and receivables (read only)
+  // Open items, payments and receivables
 
   listTool({
     name: 'exact_list_receivables',
@@ -1055,6 +1060,31 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       eqNumber('Status', input.status as number | undefined),
       dateTo('DueDate', input.dueTo as string | undefined),
     ],
+  }),
+  defineTool({
+    name: 'exact_register_payment',
+    title: 'Register payment (Exact Online)',
+    description: `Record in the books that an open invoice was paid: a customer paid a receivable (money in) or the company paid a supplier (money out). Makes one line in a bank or cash journal on the open item's own relation and receivables or payables account, with the invoice number, so Exact can match it; the answer gives the open item's status afterwards (50 matched). It records a payment that has happened and moves no money: no bank account, relation or receiver can be given. Only an open item with status 20 (list_receivables, list_payments); the amount is at most what is open (default all of it). Not repeated on failure: check list_bank_entries first. ${WRITE_NOTE}`,
+    inputShape: {
+      kind: z.enum(Object.keys(OPEN_ITEM_KINDS) as [keyof typeof OPEN_ITEM_KINDS]).describe('receivable (a customer paid) or payable (a supplier was paid).'),
+      openItemId: guid('The open item: ID from list_receivables or list_payments.'),
+      journalCode: code(10, '20').describe('The bank or cash journal the payment went through (list_journals, type 12 or 10).'),
+      date: dateSchema.describe('Payment date, YYYY-MM-DD.'),
+      amount: z.number().finite().positive().max(1_000_000_000).optional().describe('Amount paid, in the open item’s currency (default all that is open).'),
+      description: text(255).optional().describe('Line text.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Registered payment.',
+    upstream: [
+      READ(key('/cashflow/Receivables', 'openItemId')),
+      READ(key('/cashflow/Payments', 'openItemId')),
+      READ('/financial/Journals'),
+      WRITE('POST', '/financialtransaction/BankEntries'),
+      WRITE('POST', '/financialtransaction/CashEntries'),
+    ],
+    change: change('register', 'payment', { kind: 'kind', openItemId: 'guid', journalCode: 'code', date: 'date' }),
+    handler: async (client, input) => registerPayment(client, input as never),
   }),
   listTool({
     name: 'exact_get_aged_receivables',

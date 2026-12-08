@@ -147,6 +147,8 @@ export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; 
   write('POST', '/crm/AcceptQuotation'),
   write('POST', '/crm/RejectQuotation'),
   write('POST', '/generaljournalentry/GeneralJournalEntries'),
+  write('POST', '/financialtransaction/BankEntries'),
+  write('POST', '/financialtransaction/CashEntries'),
   write('POST', '/logistics/Items'),
   write('PUT', '/logistics/Items({key})'),
   write('POST', '/project/Projects'),

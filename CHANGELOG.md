@@ -5,6 +5,11 @@
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
   repository variable `NPM_PUBLISH` is `true`.
+- New write tool `exact_register_payment`: records in the books that an open receivable or payable was paid, as one
+  line in a bank or cash journal (BankEntries or CashEntries) on the open item's own relation and receivables or
+  payables account, with the invoice number. The open item is read right before and must be open; the amount is at most
+  what is open. It moves no money and takes no bank account, relation or receiver. Change action `register`, record
+  `payment`, logged with the kind, the open item, the journal and the date.
 
 ## 0.1.1
 

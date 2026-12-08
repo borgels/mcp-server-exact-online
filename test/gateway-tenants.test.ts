@@ -322,6 +322,7 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   reject_quotation: { quotationId: g(9) },
   list_receivables: { status: 20 },
   list_payments: { dueTo: '2026-12-31' },
+  register_payment: { kind: 'receivable', openItemId: g(30), journalCode: '20', date: '2026-11-25' },
   get_aged_receivables: {},
   get_aged_payables: { accountId: g(23) },
   list_transaction_lines: { financialYear: 2026, financialPeriod: 10 },
@@ -373,6 +374,9 @@ const RECORDS: Record<string, Record<string, unknown>> = {
   PurchaseEntries: { EntryID: '' },
   GeneralJournalEntries: { EntryID: '' },
   PurchaseOrders: { PurchaseOrderID: '' },
+  Receivables: { ID: '', Status: 20, Account: g(21), GLAccount: g(43), AmountFC: 121, Currency: 'EUR', InvoiceNumber: 26001 },
+  BankEntries: { EntryID: '' },
+  CashEntries: { EntryID: '' },
 };
 
 /** Answers that let every tool run to its end: the record asked for, an empty list, a created record. */
@@ -399,6 +403,7 @@ async function catalogFetch(input: string | URL | Request, init?: RequestInit): 
     const shape = RECORDS[collection] ?? { ID: '' };
     return Response.json({ d: { ...shape, [Object.keys(shape)[0] as string]: CREATED } }, { status: 201 });
   }
+  if (collection === 'Journals') return Response.json({ d: { results: [{ Code: '20', Type: 12 }] } });
   if (collection) return Response.json({ d: { results: [] } });
   return Response.json({}, { status: 404 });
 }

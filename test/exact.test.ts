@@ -287,6 +287,127 @@ describe('bookings', () => {
   });
 });
 
+describe('payments registered in the books', () => {
+  const RECEIVABLES = '/cashflow/Receivables';
+  const PAYABLES = '/cashflow/Payments';
+  const JOURNALS = `GET ${API}/financial/Journals`;
+  const openItem = (id: string, extra: Record<string, unknown> = {}) => ({
+    ID: id,
+    Account: g(21).toUpperCase(),
+    GLAccount: g(43),
+    AmountFC: 1210,
+    Currency: 'EUR',
+    InvoiceNumber: 26001,
+    Status: 20,
+    BankAccountNumber: 'NL00TEST0000000000',
+    ...extra,
+  });
+  const journals = list([
+    { ID: g(60), Code: '20', Type: 12 },
+    { ID: g(61), Code: '10', Type: 10 },
+    { ID: g(62), Code: '70', Type: 20 },
+  ]);
+
+  it("records a customer's payment as a bank line on the open item's own relation and account, with the invoice number", async () => {
+    const { gw, calls } = fake({
+      [`GET ${at(RECEIVABLES, g(30))}`]: one(openItem(g(30))),
+      [JOURNALS]: journals,
+      [`POST ${API}/financialtransaction/BankEntries`]: { status: 201, body: { d: { EntryID: g(70), EntryNumber: 26100 } } },
+    });
+    const result = await gw.callTool('register_payment', { kind: 'receivable', openItemId: g(30), journalCode: '20', date: '2026-11-25', description: 'Betaling' });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    const made = calls();
+    expect(made.map(call => `${call.method} ${call.url.split('?')[0]}`)).toEqual([
+      `GET ${at(RECEIVABLES, g(30))}`,
+      `GET ${API}/financial/Journals`,
+      `POST ${API}/financialtransaction/BankEntries`,
+      `GET ${at(RECEIVABLES, g(30))}`,
+    ]);
+    expect(made[1]!.query.$filter).toBe("Code eq '20'");
+    expect(made[2]!.body).toEqual({
+      JournalCode: '20',
+      Currency: 'EUR',
+      BankEntryLines: [{ Date: '2026-11-25', Account: g(21), GLAccount: g(43), AmountFC: 1210, OurRef: 26001, Description: 'Betaling' }],
+    });
+    expect(result.structuredContent).toMatchObject({ registered: true, kind: 'receivable', entryId: g(70), entryNumber: 26100, amount: 1210, currency: 'EUR', invoiceNumber: 26001 });
+    expect(JSON.stringify(result.structuredContent)).not.toMatch(/NL00TEST/);
+  });
+
+  it('records a partial payment to a supplier as money out in a cash journal', async () => {
+    const { gw, calls } = fake({
+      [`GET ${at(PAYABLES, g(31))}`]: one(openItem(g(31), { AmountFC: -500 })),
+      [JOURNALS]: journals,
+      [`POST ${API}/financialtransaction/CashEntries`]: { status: 201, body: { d: { EntryID: g(71) } } },
+    });
+    const result = await gw.callTool('register_payment', { kind: 'payable', openItemId: g(31), journalCode: '10', date: '2026-11-25', amount: 200.5 });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    const post = calls().find(call => call.method === 'POST')!;
+    expect(post.body).toMatchObject({ JournalCode: '10', CashEntryLines: [{ AmountFC: -200.5, Account: g(21), GLAccount: g(43) }] });
+  });
+
+  it('refuses before writing: an item that is not open, more than is open, a journal that is not bank or cash', async () => {
+    const routes = {
+      [`GET ${at(RECEIVABLES, g(32))}`]: one(openItem(g(32), { Status: 50 })),
+      [`GET ${at(RECEIVABLES, g(33))}`]: one(openItem(g(33))),
+      [JOURNALS]: journals,
+    };
+    const { gw, calls } = fake(routes);
+    const base = { kind: 'receivable', journalCode: '20', date: '2026-11-25' };
+    for (const input of [
+      { ...base, openItemId: g(32) },
+      { ...base, openItemId: g(33), amount: 1210.01 },
+      { ...base, openItemId: g(33), journalCode: '70' },
+      { ...base, openItemId: g(33), journalCode: '99' },
+    ]) {
+      const result = await gw.callTool('register_payment', input);
+      expect(result.isError, JSON.stringify(input)).toBe(true);
+    }
+    expect(calls().filter(call => call.method !== 'GET')).toEqual([]);
+  });
+
+  it('takes no bank account, relation or receiver, and refuses a zero or negative amount before anything is sent', async () => {
+    const { gw, fetchImpl } = fake({});
+    const base = { kind: 'receivable', openItemId: g(30), journalCode: '20', date: '2026-11-25' };
+    for (const extra of [{ amount: 0 }, { amount: -5 }, { accountId: g(99) }, { bankAccount: 'NL00TEST0000000000' }, { glAccountId: g(98) }] as Array<Record<string, string | number>>) {
+      expect((await gw.callTool('register_payment', { ...base, ...extra })).isError, JSON.stringify(extra)).toBe(true);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('sends the entry once: a failure on the write is not retried', async () => {
+    const { gw, calls } = fake({
+      [`GET ${at(RECEIVABLES, g(30))}`]: one(openItem(g(30))),
+      [JOURNALS]: journals,
+      [`POST ${API}/financialtransaction/BankEntries`]: { status: 503, body: {} },
+    });
+    const result = await gw.callTool('register_payment', { kind: 'receivable', openItemId: g(30), journalCode: '20', date: '2026-11-25' });
+    expect(result.isError).toBe(true);
+    expect(calls().filter(call => call.method === 'POST')).toHaveLength(1);
+  });
+
+  it('resolves to the kind, the open item, the journal and the date for the log, never the amount or the text', () => {
+    const resolution = resolveExactChange('register_payment', {
+      kind: 'payable',
+      openItemId: g(31).toUpperCase(),
+      journalCode: '20',
+      date: '2026-11-25',
+      amount: 99.95,
+      description: 'Jansen B.V.',
+    });
+    expect(resolution).toEqual({
+      ok: true,
+      change: {
+        tool: 'register_payment',
+        action: 'register',
+        record: 'payment',
+        movesMoney: false,
+        requiresConfirmation: false,
+        values: { kind: 'payable', openItemId: g(31), journalCode: '20', date: '2026-11-25' },
+      },
+    });
+  });
+});
+
 describe('quotations and time', () => {
   const QUOTATIONS = '/crm/Quotations';
   it('deletes only a draft quotation, checked right before the delete', async () => {

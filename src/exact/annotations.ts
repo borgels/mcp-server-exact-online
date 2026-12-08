@@ -7,7 +7,7 @@ export const READ_TOOL_ANNOTATIONS = {
 
 /**
  * Write tools that create, change, process, book, accept or reject
- * something, or attach a file. Repeating a create makes a duplicate. A
+ * something, register a payment in the books, or attach a file. Repeating a create makes a duplicate. A
  * processed invoice or a booked entry is corrected with a credit note or a
  * new entry in Exact, not deleted here.
  */

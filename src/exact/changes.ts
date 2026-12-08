@@ -1,5 +1,5 @@
 import type { UpstreamClient } from './client.js';
-import { createdRecord, getOne, keyPath, pathOf, UnexpectedAnswerError, type CollectionName, type Json } from './resources.js';
+import { createdRecord, eqText, getOne, keyPath, listPage, pathOf, UnexpectedAnswerError, type CollectionName, type Json } from './resources.js';
 import { isGuid } from './values.js';
 
 /**
@@ -654,4 +654,97 @@ export async function attachFile(
   const attachment = createdRecord(answer, 'ID');
   // The file itself is not given back; only what names it.
   return { attachment: { ID: attachment.ID, Document: attachment.Document ?? null, FileName: attachment.FileName ?? null, FileSize: attachment.FileSize ?? null } };
+}
+
+// ---------------------------------------------------------------------------
+// Payments registered in the books
+
+/** Which open item a payment settles: what a customer owes (a receivable) or what is owed to a supplier (a payable). */
+export const OPEN_ITEM_KINDS = { receivable: 'receivables', payable: 'payments' } as const satisfies Record<string, CollectionName>;
+export type OpenItemKind = keyof typeof OPEN_ITEM_KINDS;
+
+/** An open item that is still open: not selected for collection or payment, not processed, not matched. */
+const OPEN_ITEM_OPEN = { 20: 'open' } as const;
+
+/** The journal types a payment is entered in, with the collection the entry goes to. */
+const PAYMENT_JOURNALS: Readonly<Record<number, { path: string; lines: string }>> = {
+  10: { path: '/financialtransaction/CashEntries', lines: 'CashEntryLines' },
+  12: { path: '/financialtransaction/BankEntries', lines: 'BankEntryLines' },
+};
+
+const CURRENCY_CODE = /^[A-Z]{3}$/;
+
+/**
+ * Register in the books that an open invoice was paid (Exact's BankEntries or
+ * CashEntries, after its reference): one entry line in a bank or cash journal
+ * on the relation and the receivables or payables account of the open item,
+ * with the invoice number in OurRef, so Exact can match it to the invoice.
+ *
+ * It records a payment that has happened; it moves no money. The relation,
+ * the account and the currency come from the open item in Exact, never from
+ * the input, and no bank account or receiver can be given. The open item is
+ * read right before the entry and must be open (status 20); the amount is at
+ * most what is open. A receivable is money in (a positive line), a payable
+ * money out (a negative line). The entry is sent once and never again.
+ */
+export async function registerPayment(
+  client: UpstreamClient,
+  input: { kind: OpenItemKind; openItemId: string; journalCode: string; date: string; amount?: number; description?: string },
+): Promise<Json> {
+  const collection = OPEN_ITEM_KINDS[input.kind];
+  const item = await getOne(client, collection, input.openItemId, 'openItemId');
+  requireStatus(item, OPEN_ITEM_OPEN, input.kind, 'registered as paid');
+  if (item.IsFullyPaid === true) throw new Error(`Refused: the ${input.kind} is already fully paid. Nothing was changed.`);
+  if (!isGuid(item.Account) || !isGuid(item.GLAccount) || typeof item.AmountFC !== 'number' || !Number.isFinite(item.AmountFC)) {
+    throw new UnexpectedAnswerError();
+  }
+  const openCents = Math.abs(Math.round(item.AmountFC * 100));
+  if (openCents === 0) throw new Error(`Refused: nothing is open on the ${input.kind}. Nothing was changed.`);
+  const cents = input.amount === undefined ? openCents : Math.round(input.amount * 100);
+  if (cents <= 0) throw new Error('Refused: the amount must be more than 0. Nothing was changed.');
+  if (cents > openCents) throw new Error(`Refused: the amount is more than what is open on the ${input.kind}. Nothing was changed.`);
+
+  const { rows } = await listPage(client, 'journals', [eqText('Code', input.journalCode)]);
+  const journal = rows.find(row => row.Code === input.journalCode);
+  const type = journal && typeof journal.Type === 'number' ? journal.Type : undefined;
+  const target = type === undefined ? undefined : PAYMENT_JOURNALS[type];
+  if (!target) throw new Error('Refused: the journal is not a bank or cash journal of this administration (list_journals, type 10 or 12). Nothing was changed.');
+
+  const currency = typeof item.Currency === 'string' && CURRENCY_CODE.test(item.Currency) ? item.Currency : undefined;
+  const signed = (input.kind === 'receivable' ? cents : -cents) / 100;
+  const invoiceNumber = typeof item.InvoiceNumber === 'number' && Number.isSafeInteger(item.InvoiceNumber) ? item.InvoiceNumber : undefined;
+  const body = {
+    JournalCode: input.journalCode,
+    ...compact({ Currency: currency }),
+    [target.lines]: [
+      {
+        Date: input.date,
+        Account: item.Account.toLowerCase(),
+        GLAccount: item.GLAccount.toLowerCase(),
+        AmountFC: signed,
+        ...compact({ OurRef: invoiceNumber, Description: input.description }),
+      },
+    ],
+  };
+  const entry = createdRecord(await client.post(target.path, body), 'EntryID');
+  // The entry is made: a failed read afterwards does not undo it, so the status is then unknown, never an error.
+  let status: unknown = null;
+  try {
+    status = (await getOne(client, collection, input.openItemId, 'openItemId')).Status ?? null;
+  } catch {
+    status = null;
+  }
+  return {
+    registered: true,
+    kind: input.kind,
+    openItemId: input.openItemId.toLowerCase(),
+    invoiceNumber: invoiceNumber ?? null,
+    entryId: entry.EntryID,
+    entryNumber: entry.EntryNumber ?? null,
+    journalCode: input.journalCode,
+    date: input.date,
+    amount: cents / 100,
+    currency: currency ?? null,
+    openItemStatusAfter: status,
+  };
 }

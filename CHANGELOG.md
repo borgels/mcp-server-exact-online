@@ -10,6 +10,15 @@
   payables account, with the invoice number. The open item is read right before and must be open; the amount is at most
   what is open. It moves no money and takes no bank account, relation or receiver. Change action `register`, record
   `payment`, logged with the kind, the open item, the journal and the date.
+- Reports in a fixed form. `exact_get_balance_sheet` and `exact_get_profit_and_loss` read every page of ReportingBalance
+  for the year and periods asked for (at most 30 pages) and give per general ledger account the id, code, description,
+  debit, credit and amount with the periods added up, totals (the profit and loss with `profit`), the administration's
+  currency, and the year, the periods and their first and last date from FinancialPeriods (a financial year need not be
+  a calendar year). `exact_get_aged_receivables` and `exact_get_aged_payables` give the names of the four age groups,
+  per relation the total and the four amounts, and totals per currency. Amounts are added up in cents. `complete` is
+  false when a report has more rows than one answer reads. Exact's own rows are no longer passed on, and these four
+  tools no longer take `pageSize` or `pageToken`; `exact_get_balance_sheet` takes `fromPeriod` 0 for the opening
+  balances.
 
 ## 0.1.1
 

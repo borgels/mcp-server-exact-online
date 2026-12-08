@@ -130,15 +130,6 @@ describe('reads', () => {
     expect(calls()[1]!.query.$filter).toBe(`InvoiceID eq guid'${g(1)}'`);
   });
 
-  it('reads the balance sheet and the profit and loss from ReportingBalance', async () => {
-    const { gw, calls } = fake({ [`GET ${API}/financial/ReportingBalance`]: list([{ ID: 1, GLAccountCode: '8000', Amount: -1000, BalanceType: 'W' }]) });
-    const result = await gw.callTool('get_profit_and_loss', { year: 2026, fromPeriod: 1, toPeriod: 10 });
-    expect(result.structuredContent).toEqual({ balances: [{ ID: 1, GLAccountCode: '8000', Amount: -1000, BalanceType: 'W' }] });
-    expect(calls()[0]!.query.$filter).toBe("BalanceType eq 'W' and ReportingYear eq 2026 and ReportingPeriod ge 1 and ReportingPeriod le 10");
-    await gw.callTool('get_balance_sheet', { year: 2025 });
-    expect(calls()[1]!.query.$filter).toBe("BalanceType eq 'B' and ReportingYear eq 2025");
-  });
-
   it('checks the connection and gives a reason when Exact throttles', async () => {
     const { gw } = fake({ [`GET https://start.exactonline.nl/api/v1/current/Me`]: { status: 429, body: {} } });
     const result = await gw.callTool('check_connection', {});

@@ -262,6 +262,7 @@ export const COLLECTIONS = {
     'ID',
     'ID,ReportingYear,ReportingPeriod,BalanceType,GLAccount,GLAccountCode,GLAccountDescription,Amount,AmountDebit,AmountCredit,Count,Status,Type,CostCenterCode,CostUnitCode',
   ),
+  financialPeriods: c('/financial/FinancialPeriods', 'ID', 'ID,FinYear,FinPeriod,StartDate,EndDate'),
   employees: c('/payroll/Employees', 'ID', 'ID,Code,FullName,FirstName,LastName,BusinessEmail,BusinessPhone,StartDate,EndDate,IsActive,Manager,LocationDescription'),
   employments: c('/payroll/Employments', 'ID', 'ID,Employee,EmployeeFullName,EmploymentNumber,StartDate,EndDate,ReasonEndDescription,Modified'),
 } as const satisfies Record<string, Collection>;
@@ -384,7 +385,7 @@ function connectionFailure(error: unknown): { reason: ConnectionReason; httpStat
 }
 
 /** The instance's own division, as the Divisions list gives it, or undefined when the user cannot open it. */
-async function ownDivision(client: UpstreamClient): Promise<Json | undefined> {
+export async function ownDivision(client: UpstreamClient): Promise<Json | undefined> {
   const { rows } = await listPage(client, 'divisions', [eqNumber('Code', client.division)]);
   return rows.find(row => row.Code === client.division);
 }
@@ -432,31 +433,4 @@ export async function getDivision(client: UpstreamClient): Promise<Json> {
   const division = await ownDivision(client);
   if (!division) throw new UnexpectedAnswerError();
   return { division };
-}
-
-// ---------------------------------------------------------------------------
-// Reports
-
-/**
- * The balances per general ledger account for a year and a range of
- * periods (ReportingBalance): the balance sheet (BalanceType B) or the
- * profit and loss (W).
- */
-export async function reportingBalance(
-  client: UpstreamClient,
-  balanceType: 'B' | 'W',
-  input: { year: number; fromPeriod?: number; toPeriod?: number; pageToken?: string },
-): Promise<Json> {
-  const { rows, nextPageToken } = await listPage(
-    client,
-    'reportingBalance',
-    [
-      eqText('BalanceType', balanceType),
-      eqNumber('ReportingYear', input.year),
-      input.fromPeriod === undefined ? undefined : `ReportingPeriod ge ${Math.trunc(input.fromPeriod)}`,
-      input.toPeriod === undefined ? undefined : `ReportingPeriod le ${Math.trunc(input.toPeriod)}`,
-    ],
-    { pageToken: input.pageToken },
-  );
-  return { balances: rows, ...(nextPageToken ? { nextPageToken } : {}) };
 }

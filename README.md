@@ -39,7 +39,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for [Exact On
 | `exact_delete_quotation_draft` *(delete)* | Delete a draft quotation. |
 | `exact_list_receivables` / `exact_list_payments` | What customers owe and what is owed to suppliers, invoice by invoice. Read only. |
 | `exact_register_payment` *(write)* | Record in the books that an open invoice was paid: one bank or cash journal line on the open item's own relation and account, with the invoice number. Moves no money; no bank account, relation or receiver can be given. |
-| `exact_get_aged_receivables` / `exact_get_aged_payables` | Outstanding amounts per relation by age group. |
+| `exact_get_aged_receivables` / `exact_get_aged_payables` | Outstanding amounts per relation by age group, in a fixed form: the age group names, per relation the total and four amounts, totals per currency. |
 | `exact_list_transaction_lines` | The general ledger: booked lines of all journals. |
 | `exact_list_general_journal_entries` / `exact_get_general_journal_entry` | General (memorial) journal entries, with lines. |
 | `exact_create_general_journal_entry` *(write)* | Book a general journal entry; the lines must balance. |
@@ -54,7 +54,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for [Exact On
 | `exact_delete_time_transaction_draft` *(delete)* | Delete a time entry that is a draft. |
 | `exact_list_documents` / `exact_get_document` / `exact_list_document_types` | Documents and the names and sizes of their files. |
 | `exact_create_document` / `exact_attach_file` *(write)* | File a document and attach a file to it (at most 7 MB). |
-| `exact_get_balance_sheet` / `exact_get_profit_and_loss` | Balances per account and period for a financial year (ReportingBalance). |
+| `exact_get_balance_sheet` / `exact_get_profit_and_loss` | A financial year's balance sheet or profit and loss in a fixed form: per account debit, credit and amount over the periods asked for, totals (with profit), the currency, and the year, periods and their dates (a financial year need not be a calendar year). |
 | `exact_list_employees` / `exact_list_employments` | Employees and employments, read only; private details and identification numbers are not listed. |
 
 Every change to an existing record reads it first and checks its status: a processed, booked, sent or decided record is refused with our own text, and nothing is sent. A delete answers with `deleted` and the record's number and status under `before`. Answers keep Exact's field names, with Exact's dates (`/Date(...)/`) as ISO dates and OData's `__metadata` and links to related records left out. Lists give at most 60 records a page and a `nextPageToken` for the next.

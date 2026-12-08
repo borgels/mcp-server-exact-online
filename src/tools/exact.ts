@@ -26,7 +26,6 @@ import {
   linesOf,
   listAs,
   PAGE_TOKEN,
-  reportingBalance,
   search,
   type CollectionName,
   type Condition,
@@ -75,6 +74,7 @@ import {
   runInCallScope,
   validatePolicyConfig,
 } from '../exact/policy.js';
+import { agingReport, reportingBalanceReport } from '../exact/reports.js';
 import { daysBetween, GUID_PATTERN, isGuid, isIsoDate } from '../exact/values.js';
 
 type ToolAnnotations = typeof READ_TOOL_ANNOTATIONS | typeof WRITE_TOOL_ANNOTATIONS | typeof DELETE_TOOL_ANNOTATIONS;
@@ -303,6 +303,12 @@ function periodCheck(input: Record<string, unknown>, fromKey = 'from', toKey = '
   if (from === undefined || to === undefined) return undefined;
   return daysBetween(String(from), String(to)) < 0 ? `${toKey} is before ${fromKey}.` : undefined;
 }
+
+/** A range of financial periods runs forward. */
+const periodOrder = (input: Record<string, unknown>) =>
+  typeof input.fromPeriod === 'number' && typeof input.toPeriod === 'number' && input.toPeriod < input.fromPeriod
+    ? 'toPeriod is before fromPeriod.'
+    : undefined;
 
 const all = (...checks: Array<(input: Record<string, unknown>) => string | undefined>) => (input: Record<string, unknown>) => {
   for (const check of checks) {
@@ -1086,25 +1092,29 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     change: change('register', 'payment', { kind: 'kind', openItemId: 'guid', journalCode: 'code', date: 'date' }),
     handler: async (client, input) => registerPayment(client, input as never),
   }),
-  listTool({
+  defineTool({
     name: 'exact_get_aged_receivables',
     title: 'Aged receivables (Exact Online)',
-    description: 'What each customer owes, by age group (Exact’s four groups, e.g. up to 30, 60, 90 days and older), with the total.',
-    collection: 'agingReceivables',
-    path: '/read/financial/AgingReceivablesList',
-    resultKey: 'agedReceivables',
-    shape: { accountId: guid('Only this customer.').optional() },
-    conditions: input => [eqGuid('AccountId', input.accountId as string | undefined)],
+    description:
+      'What each customer owes, by Exact’s four age groups (e.g. up to 30, 60, 90 days and older), in a fixed form: the names of the age groups, per customer id, code, name, currency, total and the four amounts, and totals per currency. complete is false when there are more customers than one answer reads.',
+    inputShape: { accountId: guid('Only this customer.').optional() },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched aged receivables.',
+    upstream: [READ('/read/financial/AgingReceivablesList')],
+    handler: async (client, input) => agingReport(client, 'receivables', input as { accountId?: string }),
   }),
-  listTool({
+  defineTool({
     name: 'exact_get_aged_payables',
     title: 'Aged payables (Exact Online)',
-    description: 'What the company owes each supplier, by age group, with the total.',
-    collection: 'agingPayables',
-    path: '/read/financial/AgingPayablesList',
-    resultKey: 'agedPayables',
-    shape: { accountId: guid('Only this supplier.').optional() },
-    conditions: input => [eqGuid('AccountId', input.accountId as string | undefined)],
+    description:
+      'What the company owes each supplier, by Exact’s four age groups, in a fixed form: the names of the age groups, per supplier id, code, name, currency, total and the four amounts, and totals per currency. complete is false when there are more suppliers than one answer reads.',
+    inputShape: { accountId: guid('Only this supplier.').optional() },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched aged payables.',
+    upstream: [READ('/read/financial/AgingPayablesList')],
+    handler: async (client, input) => agingReport(client, 'payables', input as { accountId?: string }),
   }),
 
   // -------------------------------------------------------------------------
@@ -1489,34 +1499,36 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'exact_get_balance_sheet',
     title: 'Balance sheet (Exact Online)',
-    description: 'Balances of the balance sheet accounts for a financial year, per account and period (ReportingBalance, balance type B). Give a range of periods to narrow it.',
+    description:
+      'The balance sheet accounts for a financial year (ReportingBalance, balance type B) in a fixed form: per general ledger account id, code, description, debit, credit and amount (debit minus credit), the periods added up; totals; the administration’s currency; the year, the periods and their first and last date. Period 0 holds the opening balances, so without fromPeriod the amounts are the balances at the end of toPeriod. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads.',
     inputShape: {
       year: year.describe('Financial year.'),
-      fromPeriod: period.optional().describe('First period.'),
-      toPeriod: period.optional().describe('Last period.'),
-      pageToken: pageShape.pageToken,
+      fromPeriod: z.number().int().min(0).max(99).optional().describe('First period (0 the opening balances; default all).'),
+      toPeriod: period.optional().describe('Last period (default all).'),
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched the balance sheet.',
-    upstream: [READ('/financial/ReportingBalance')],
-    handler: async (client, input) => reportingBalance(client, 'B', input),
+    upstream: [READ('/financial/ReportingBalance'), READ('/system/Divisions'), READ('/financial/FinancialPeriods')],
+    check: periodOrder,
+    handler: async (client, input) => reportingBalanceReport(client, 'B', input as { year: number; fromPeriod?: number; toPeriod?: number }),
   }),
   defineTool({
     name: 'exact_get_profit_and_loss',
     title: 'Profit and loss (Exact Online)',
-    description: 'Results of the profit and loss accounts for a financial year, per account and period (ReportingBalance, balance type W). Give a range of periods to narrow it.',
+    description:
+      'The profit and loss accounts for a financial year (ReportingBalance, balance type W) in a fixed form: per general ledger account id, code, description, debit, credit and amount (debit minus credit), the periods added up; totals with profit (credit minus debit: positive a profit, negative a loss); the administration’s currency; the year, the periods and their first and last date. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads.',
     inputShape: {
       year: year.describe('Financial year.'),
-      fromPeriod: period.optional().describe('First period.'),
-      toPeriod: period.optional().describe('Last period.'),
-      pageToken: pageShape.pageToken,
+      fromPeriod: period.optional().describe('First period (default all).'),
+      toPeriod: period.optional().describe('Last period (default all).'),
     },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched profit and loss.',
-    upstream: [READ('/financial/ReportingBalance')],
-    handler: async (client, input) => reportingBalance(client, 'W', input),
+    upstream: [READ('/financial/ReportingBalance'), READ('/system/Divisions'), READ('/financial/FinancialPeriods')],
+    check: periodOrder,
+    handler: async (client, input) => reportingBalanceReport(client, 'W', input as { year: number; fromPeriod?: number; toPeriod?: number }),
   }),
 
   // -------------------------------------------------------------------------

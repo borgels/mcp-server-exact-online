@@ -107,7 +107,7 @@ Add `EXACT_ENABLE_WRITES=true` to allow changes. All settings and the Docker ima
 - Every caller acts with the rights of the Exact Online user who gave consent. Put per-user access control in a gateway in front of the server, or embed the tools and decide per call.
 - Nothing is stored: answers go only to the person who asked, and the audit log holds ids, dates and codes, never names, amounts or free text.
 - The secrets stay on Exact's own site and are redacted from errors, logs and results.
-- Text from Exact Online, also from customers and suppliers, is treated as data, not as instructions, and personal data reaches the language model your client uses.
+- Text from Exact Online, also from customers and suppliers, is untrusted input; results that carry it label it as data, not instructions. Personal data in it reaches the language model your client uses.
 
 What is kept, the security model and the threat model are in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 

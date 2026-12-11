@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { exactGatewayTools, exactToolCatalog, listExactDivisions, resolveExactChange } from '../src/gateway.js';
 import { EXACT_TOOLS, mcpToolResult, OUTPUT_NOT_IN_FORM_NOTE } from '../src/tools/exact.js';
-import { centsToDecimal } from '../src/exact/overviews.js';
+import { centsToDecimal, matchingPeriods } from '../src/exact/overviews.js';
 import { API, BASE, CLIENT_ID, CLIENT_SECRET, connect, DIVISION, g, rotatedFor, stubFetch, testGateway, texts, withToken, type Stub } from './helpers.js';
 
 const KEY = 'rT9-qq7Lm2-Zp4Vw8Jk'; // gitleaks:allow (a test value, not a key)
@@ -576,5 +576,51 @@ describe('the administrations a connection can open (listExactDivisions)', () =>
     await expect(
       listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken, fetchImpl: withToken(failing) }),
     ).rejects.toSatisfy((error: Error) => !error.message.includes(refreshToken) && !error.message.includes(CLIENT_SECRET));
+  });
+});
+
+describe('fixes from the second review', () => {
+  it('gives no comparison when the previous year has no periods for the same dates', () => {
+    const months = (year: number, count: number, startMonth: number) =>
+      Array.from({ length: count }, (_, i) => {
+        const y = year + Math.floor((startMonth - 1 + i) / 12);
+        const m = String(((startMonth - 1 + i) % 12) + 1).padStart(2, '0');
+        return { period: i + 1, start: `${y}-${m}-01`, end: `${y}-${m}-28` };
+      });
+    // An 18-month year (July 2026 - December 2027) against a 12-month year before it (July 2025 - June 2026).
+    expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2027-12-28')).toBeUndefined();
+    // Quarters a year earlier do not cover a single month closely enough.
+    const quarters = [
+      { period: 1, start: '2025-07-01', end: '2025-09-30' },
+      { period: 2, start: '2025-10-01', end: '2025-12-31' },
+    ];
+    expect(matchingPeriods(quarters, '2026-08-01', '2026-08-28')).toBeUndefined();
+    expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2026-09-28')).toEqual({ from: 1, to: 3 });
+  });
+
+  it('withholds an attached file that holds a secret of the connection, before it is encoded', async () => {
+    const FILE = g(19);
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith(`${API}/documents/DocumentAttachments`)) return Response.json({ d: { ID: FILE, FileName: 'x.txt', FileSize: 40 } });
+      if (url.startsWith(`${BASE}/docs/SysAttachment.aspx`)) return new Response(`note ${CLIENT_SECRET} end`, { headers: { 'content-type': 'text/plain' } });
+      return new Response(null, { status: 404 });
+    });
+    const gw = testGateway({ accessToken: KEY, fetchImpl, policy: {} });
+    const result = await gw.callTool('get_attachment_file', { attachmentId: FILE });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(Buffer.from(`note ${CLIENT_SECRET} end`).toString('base64'));
+    expect(JSON.stringify(result)).not.toContain(CLIENT_SECRET);
+  });
+
+  it('redacts a secret in the names of the administrations', async () => {
+    const inner = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input).split('?')[0];
+      if (url === `${BASE}/api/v1/current/Me`) return Response.json({ d: { results: [{ CurrentDivision: DIVISION }] } });
+      if (url === `${API}/system/Divisions`) return Response.json({ d: { results: [{ Code: DIVISION, Description: `Voorbeeld ${CLIENT_SECRET}` }] } });
+      return new Response(null, { status: 404 });
+    });
+    const result = await listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: 'rt-consent-2222-3333-4444', fetchImpl: withToken(inner) });
+    expect(JSON.stringify(result)).not.toContain(CLIENT_SECRET);
   });
 });

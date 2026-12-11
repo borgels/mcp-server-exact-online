@@ -569,6 +569,7 @@ export interface ExactDivisionsOptions
   refreshToken: string;
 }
 
+const DIVISIONS_WITHHELD = 'The list of administrations held a value that is kept secret, so it was not passed on. Connect again.';
 const DIVISIONS_SAVE_FAILED =
   'Exact Online gave a new refresh token, but the host could not save it, so the connection cannot be kept. Connect again.';
 
@@ -632,7 +633,13 @@ export async function listExactDivisions(options: ExactDivisionsOptions): Promis
           currency: typeof row.Currency === 'string' && /^[A-Z]{3}$/.test(row.Currency) ? row.Currency : null,
           current: row.Code === currentDivision,
         }));
-      return { currentDivision, divisions };
+      // The names are Exact's data: redacted like every result, and withheld whole if a secret is still in them.
+      const result = redactDeep(redactDeep({ currentDivision, divisions }, client.redactor), client.redactor) as {
+        currentDivision: number;
+        divisions: ExactDivision[];
+      };
+      if (leaksSecret(result, client.redactor)) throw new Error(DIVISIONS_WITHHELD);
+      return result;
     } catch (error) {
       throw sealedError(new Error(formatUnknownError(error, client.redactor)), ...given);
     }

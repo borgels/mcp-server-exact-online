@@ -301,7 +301,14 @@ export function matchingPeriods(previous: readonly Period[], start: string, end:
   const shiftedEnd = yearBefore(end);
   const inside = previous.filter(entry => entry.period >= 1 && entry.end >= shiftedStart && entry.start <= shiftedEnd);
   if (inside.length === 0) return undefined;
-  return { from: inside[0]!.period, to: inside[inside.length - 1]!.period };
+  const first = inside[0]!;
+  const last = inside[inside.length - 1]!;
+  // The periods found must cover the shifted dates, and not reach more than a week beyond them: otherwise the
+  // previous year has no periods for the same dates (it is shorter, or its periods are cut otherwise), and no
+  // comparison is given rather than a wrong one.
+  const covers = first.start <= shiftedStart && last.end >= shiftedEnd;
+  const close = daysBetweenDates(first.start, shiftedStart) <= 7 && daysBetweenDates(shiftedEnd, last.end) <= 7;
+  return covers && close ? { from: first.period, to: last.period } : undefined;
 }
 
 const comparisonShape = z.strictObject({
@@ -323,7 +330,7 @@ export const financialOverviewShape = {
   profit: decimal().describe('Credit minus debit on the profit and loss accounts for the periods: positive a profit, negative a loss.'),
   previousYear: comparisonShape
     .nullable()
-    .describe('The same calendar dates one year earlier, as periods of the previous financial year; null when not asked for or not found.'),
+    .describe('The same calendar dates one year earlier, as periods of the previous financial year; null when not asked for, or when the previous year has no periods that cover the same dates (a shorter year, or periods cut otherwise).'),
   receivablesAndPayablesAsOf: isoDateString().describe('Aged receivables and payables are as of this date (today), not as of the end of the periods.'),
   receivables: z.strictObject({ ageGroups: z.array(z.string().nullable()).length(4), totals: z.array(agingTotalShape) }),
   payables: z.strictObject({ ageGroups: z.array(z.string().nullable()).length(4), totals: z.array(agingTotalShape) }),

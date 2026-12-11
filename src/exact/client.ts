@@ -112,6 +112,8 @@ export const TOKEN_PATH = '/api/oauth2/token';
 export const ME_PATH = '/current/Me';
 /** Where Exact serves the content of an attached file (DocumentAttachments.Url), relative to the base URL. */
 export const ATTACHMENT_PATH = '/docs/SysAttachment.aspx';
+/** Our own text for a file withheld because it holds a secret of the connection. */
+export const ATTACHMENT_WITHHELD = 'Refused: the file holds a value that is kept secret by this connection, so it is not passed on. Open it in Exact Online.';
 
 const GUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 
@@ -474,6 +476,11 @@ export class ExactClient implements UpstreamClient {
         }
         const { bytes, exceeded } = await readUpTo(response, limit);
         if (exceeded) throw new Error(`Refused: the file is larger than ${limit} bytes. Open it in Exact Online.`);
+        // The file is passed on base64-encoded, a form the result's redaction cannot see into: a file that holds a
+        // secret of this connection (as it is, URL-encoded or JSON-escaped) is withheld here, before it is encoded.
+        for (const text of [Buffer.from(bytes).toString('latin1'), Buffer.from(bytes).toString('utf8')]) {
+          if (this.redactor.redact(text) !== text) throw new Error(ATTACHMENT_WITHHELD);
+        }
         const type = response.headers.get('content-type');
         return { file: { bytes, contentType: type && /^[\w.+-]+\/[\w.+-]+/.test(type) ? (type.split(';')[0] ?? '').trim() : null } };
       });

@@ -31,7 +31,7 @@
   balances of bank, cash, card and payment accounts) answer an everyday question in one call. Open items keep Exact's
   sign (a credit note lowers what is open) and count items selected for collection; the financial overview compares
   with the same calendar dates a year earlier, found by dates, since two financial years need not have the same
-  periods; rejected hours do not count against a project's budget. They and they and the four reports declare an MCP
+  periods; rejected hours do not count against a project's budget. They and the four reports declare an MCP
   output schema, listed on the MCP server (with `structuredContent`) and in the gateway catalog (`outputSchema`).
   **Changed:** amounts in the reports are now decimal strings with two decimals (`"12400.50"`), not numbers.
 - The shared baseline of the server template (#13): the conformance test, the batch module, the pull request checklist

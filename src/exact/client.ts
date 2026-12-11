@@ -478,7 +478,13 @@ export class ExactClient implements UpstreamClient {
         if (exceeded) throw new Error(`Refused: the file is larger than ${limit} bytes. Open it in Exact Online.`);
         // The file is passed on base64-encoded, a form the result's redaction cannot see into: a file that holds a
         // secret of this connection (as it is, URL-encoded or JSON-escaped) is withheld here, before it is encoded.
-        for (const text of [Buffer.from(bytes).toString('latin1'), Buffer.from(bytes).toString('utf8')]) {
+        // Read as every text encoding a secret could be written in (8-bit, UTF-8, UTF-16 both ways round). Compressed
+        // content (a PDF stream, a zip) cannot be read here; such a file is the customer's own document in Exact.
+        const raw = Buffer.from(bytes);
+        const swapped = Buffer.from(raw.subarray(0, raw.length - (raw.length % 2)));
+        swapped.swap16();
+        const texts = [raw.toString('latin1'), raw.toString('utf8'), raw.toString('utf16le'), raw.subarray(1).toString('utf16le'), swapped.toString('utf16le')];
+        for (const text of texts) {
           if (this.redactor.redact(text) !== text) throw new Error(ATTACHMENT_WITHHELD);
         }
         const type = response.headers.get('content-type');

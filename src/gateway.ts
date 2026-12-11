@@ -562,11 +562,13 @@ export interface ExactDivision {
 }
 
 export interface ExactDivisionsOptions
-  extends Omit<ExactClientOptions, 'division' | 'region' | 'clientId' | 'clientSecret' | 'refreshToken' | 'credentialEnv'> {
+  extends Omit<ExactClientOptions, 'division' | 'region' | 'clientId' | 'clientSecret' | 'refreshToken' | 'credentialEnv' | 'onRefreshToken'> {
   region: ExactRegion;
   clientId: string;
   clientSecret: string;
   refreshToken: string;
+  /** Required: saves the refresh token Exact rotates to. Without it the connection would be lost. */
+  onRefreshToken: (refreshToken: string) => void | Promise<void>;
 }
 
 const DIVISIONS_WITHHELD = 'The list of administrations held a value that is kept secret, so it was not passed on. Connect again.';
@@ -588,6 +590,9 @@ export async function listExactDivisions(options: ExactDivisionsOptions): Promis
   const guard = new SecretRedactor();
   for (const form of given) guard.addSecret(form);
   try {
+    if (typeof (options as Partial<ExactDivisionsOptions> | undefined)?.onRefreshToken !== 'function') {
+      throw new ConfigError('listExactDivisions requires options.onRefreshToken: Exact rotates the refresh token, and the new one must be saved.');
+    }
     const clientSecret = admittedSecret(options as unknown as ExactGatewayOptions, 'clientSecret');
     const refreshToken = admittedSecret(options as unknown as ExactGatewayOptions, 'refreshToken');
     const { region: _r, clientId: _c, clientSecret: _s, refreshToken: _t, onRefreshToken: hostSave, ...clientOptions } = options;
@@ -600,7 +605,7 @@ export async function listExactDivisions(options: ExactDivisionsOptions): Promis
       onRefreshToken: token => {
         saving = saving.then(async () => {
           try {
-            await hostSave?.(token);
+            await hostSave(token);
           } catch {
             saveFailed = true;
           }

@@ -306,7 +306,9 @@ export function matchingPeriods(previous: readonly Period[], start: string, end:
   // The periods found must cover the shifted dates, and not reach more than a week beyond them: otherwise the
   // previous year has no periods for the same dates (it is shorter, or its periods are cut otherwise), and no
   // comparison is given rather than a wrong one.
-  const covers = first.start <= shiftedStart && last.end >= shiftedEnd;
+  // No gap between the periods found (a day or two between an end and the next start is the same calendar).
+  const contiguous = inside.every((entry, index) => index === 0 || daysBetweenDates(inside[index - 1]!.end, entry.start) <= 4);
+  const covers = contiguous && first.start <= shiftedStart && last.end >= shiftedEnd;
   const close = daysBetweenDates(first.start, shiftedStart) <= 7 && daysBetweenDates(shiftedEnd, last.end) <= 7;
   return covers && close ? { from: first.period, to: last.period } : undefined;
 }

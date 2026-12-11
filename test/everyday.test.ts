@@ -574,7 +574,7 @@ describe('the administrations a connection can open (listExactDivisions)', () =>
     const refreshToken = 'rt-consent-3333-4444-5555';
     const failing = stubFetch({});
     await expect(
-      listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken, fetchImpl: withToken(failing) }),
+      listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken, fetchImpl: withToken(failing), onRefreshToken: () => undefined }),
     ).rejects.toSatisfy((error: Error) => !error.message.includes(refreshToken) && !error.message.includes(CLIENT_SECRET));
   });
 });
@@ -596,6 +596,8 @@ describe('fixes from the second review', () => {
     ];
     expect(matchingPeriods(quarters, '2026-08-01', '2026-08-28')).toBeUndefined();
     expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2026-09-28')).toEqual({ from: 1, to: 3 });
+    // A missing period in between is no comparison either.
+    expect(matchingPeriods(months(2025, 12, 7).filter(entry => entry.period !== 2), '2026-07-01', '2026-09-28')).toBeUndefined();
   });
 
   it('withholds an attached file that holds a secret of the connection, before it is encoded', async () => {
@@ -611,6 +613,17 @@ describe('fixes from the second review', () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).not.toContain(Buffer.from(`note ${CLIENT_SECRET} end`).toString('base64'));
     expect(JSON.stringify(result)).not.toContain(CLIENT_SECRET);
+    // Also written as UTF-16, both ways round.
+    for (const bytes of [Buffer.from(`x ${CLIENT_SECRET}`, 'utf16le'), Buffer.from(`x ${CLIENT_SECRET}`, 'utf16le').swap16()]) {
+      const sixteen = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.startsWith(`${API}/documents/DocumentAttachments`)) return Response.json({ d: { ID: FILE, FileName: 'x.txt', FileSize: 80 } });
+        if (url.startsWith(`${BASE}/docs/SysAttachment.aspx`)) return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'text/plain' } });
+        return new Response(null, { status: 404 });
+      });
+      const again = await testGateway({ accessToken: KEY, fetchImpl: sixteen, policy: {} }).callTool('get_attachment_file', { attachmentId: FILE });
+      expect(again.isError).toBe(true);
+    }
   });
 
   it('redacts a secret in the names of the administrations', async () => {
@@ -620,7 +633,9 @@ describe('fixes from the second review', () => {
       if (url === `${API}/system/Divisions`) return Response.json({ d: { results: [{ Code: DIVISION, Description: `Voorbeeld ${CLIENT_SECRET}` }] } });
       return new Response(null, { status: 404 });
     });
-    const result = await listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: 'rt-consent-2222-3333-4444', fetchImpl: withToken(inner) });
+    const result = await listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: 'rt-consent-2222-3333-4444', fetchImpl: withToken(inner), onRefreshToken: () => undefined });
     expect(JSON.stringify(result)).not.toContain(CLIENT_SECRET);
+    // Without a way to save the rotated token, nothing is asked of Exact.
+    await expect(listExactDivisions({ region: 'nl', clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: 'rt-consent-2222-3333-5555', fetchImpl: withToken(inner) } as never)).rejects.toThrow(/onRefreshToken/);
   });
 });

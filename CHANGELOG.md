@@ -1,6 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- Lines after the document is made (#6): `exact_change_sales_invoice_lines`, `exact_change_sales_order_lines` and
+  `exact_change_quotation_lines` add, change and remove lines of an invoice that is not processed, an order that is open
+  or partly delivered, or a quotation that is a draft or open. The document is read and its status checked first, every
+  line named must be on it, a sales order line that was delivered or invoiced is refused, and the last line is never
+  removed. Each change is sent once; when one fails, the error says what was done before it and nothing after it is sent.
+- The purchase module (#7): `exact_list_purchase_invoices` and `exact_get_purchase_invoice` (with lines);
+  `exact_create_purchase_order`, `exact_update_purchase_order` (open or partly received; the supplier is not changed) and
+  `exact_change_purchase_order_lines` (change or remove lines of an open order that were not received or invoiced).
+- Bank and cash entries (#8): `exact_create_bank_entry` books a bank or cash statement on general ledger accounts and
+  relations; the journal (read right before) decides which. With an opening and a closing balance they must add up to the
+  cent. No bank account number is taken or sent, and no money moves. Also `exact_get_bank_entry`,
+  `exact_list_cash_entries` and `exact_get_cash_entry`.
+- Files, prices, subscriptions and payroll days and hours (#11): `exact_get_attachment_file` fetches one attached file
+  (at most 5 MB, base64) from Exact's own download address for that attachment in the instance's division, built by the
+  client, never taken from an answer; `exact_list_sales_item_prices`, `exact_create_sales_item_price` and
+  `exact_update_sales_item_price`; `exact_list_subscriptions` and `exact_get_subscription` (read only);
+  `exact_list_variable_mutations`, `exact_create_variable_mutation` and `exact_update_variable_mutation` for days and
+  hours worked, ill and on leave. A payroll component (an amount paid to a person) is never entered or changed.
+- For a host (#9): `listExactDivisions` in `./gateway` lists the administrations the connected user can open (number, name,
+  country, currency, the current one), and hands the rotated refresh token to `onRefreshToken`. No tool can switch
+  division.
+- Answers in a fixed form (#13): `exact_get_customer_overview`, `exact_get_project_overview` and
+  `exact_get_financial_overview` answer an everyday question in one call, and they and the four reports declare an MCP
+  output schema, listed on the MCP server (with `structuredContent`) and in the gateway catalog (`outputSchema`).
+  **Changed:** amounts in the reports are now decimal strings with two decimals (`"12400.50"`), not numbers.
+- The shared baseline of the server template (#13): the conformance test, the batch module, the pull request checklist
+  and CI on Node 22, 24 and 26. The release workflow keeps attaching the tarball to a GitHub release (deliberate
+  difference: the package is not on npm). The README has the shared sections again, each pointing to `docs/`.
 
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the

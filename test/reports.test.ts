@@ -75,11 +75,11 @@ describe('profit and loss', () => {
       endDate: '2025-08-31',
       currency: 'EUR',
       accounts: [
-        { glAccountId: g(40), code: '4000', description: 'Account 4000', debit: 550.5, credit: 0, amount: 550.5 },
-        { glAccountId: g(41), code: '4100', description: 'Account 4100', debit: 0.1, credit: 0, amount: 0.1 },
-        { glAccountId: g(80), code: '8000', description: 'Account 8000', debit: 0, credit: 3000.3, amount: -3000.3 },
+        { glAccountId: g(40), code: '4000', description: 'Account 4000', debit: '550.50', credit: '0.00', amount: '550.50' },
+        { glAccountId: g(41), code: '4100', description: 'Account 4100', debit: '0.10', credit: '0.00', amount: '0.10' },
+        { glAccountId: g(80), code: '8000', description: 'Account 8000', debit: '0.00', credit: '3000.30', amount: '-3000.30' },
       ],
-      totals: { debit: 550.6, credit: 3000.3, amount: -2449.7, profit: 2449.7 },
+      totals: { debit: '550.60', credit: '3000.30', amount: '-2449.70', profit: '2449.70' },
       complete: true,
     });
   });
@@ -102,11 +102,11 @@ describe('profit and loss', () => {
       },
     });
     const result = await gw.callTool('get_profit_and_loss', { year: 2026 });
-    const data = result.structuredContent as { complete: boolean; note: string; totals: { credit: number } };
+    const data = result.structuredContent as { complete: boolean; note: string; totals: { credit: string } };
     expect(data.complete).toBe(false);
     expect(data.note).toMatch(/only part/);
     expect(page).toBe(30);
-    expect(data.totals.credit).toBe(30);
+    expect(data.totals.credit).toBe('30.00');
   });
 });
 
@@ -127,10 +127,10 @@ describe('balance sheet', () => {
       endDate: null,
       currency: 'EUR',
       accounts: [
-        { code: '1000', debit: 620, credit: 20, amount: 600 },
-        { code: '1600', debit: 0, credit: 600, amount: -600 },
+        { code: '1000', debit: '620.00', credit: '20.00', amount: '600.00' },
+        { code: '1600', debit: '0.00', credit: '600.00', amount: '-600.00' },
       ],
-      totals: { debit: 620, credit: 620, amount: 0 },
+      totals: { debit: '620.00', credit: '620.00', amount: '0.00' },
       complete: true,
     });
     expect(result.structuredContent).not.toHaveProperty('totals.profit');
@@ -163,13 +163,13 @@ describe('aging', () => {
       report: 'aged_receivables',
       ageGroups: ['0-30', '31-60', '61-90', '> 90'],
       accounts: [
-        { accountId: g(21), code: '21', name: 'Relatie 21', currency: 'EUR', total: 150.1, ageGroups: [100.1, 0, 50, 0] },
-        { accountId: g(22), code: '22', name: 'Relatie 22', currency: 'EUR', total: 15.2, ageGroups: [0.2, 10, 0, 5] },
-        { accountId: g(23), code: '23', name: 'Relatie 23', currency: 'USD', total: 7, ageGroups: [7, 0, 0, 0] },
+        { accountId: g(21), code: '21', name: 'Relatie 21', currency: 'EUR', total: '150.10', ageGroups: ['100.10', '0.00', '50.00', '0.00'] },
+        { accountId: g(22), code: '22', name: 'Relatie 22', currency: 'EUR', total: '15.20', ageGroups: ['0.20', '10.00', '0.00', '5.00'] },
+        { accountId: g(23), code: '23', name: 'Relatie 23', currency: 'USD', total: '7.00', ageGroups: ['7.00', '0.00', '0.00', '0.00'] },
       ],
       totals: [
-        { currency: 'EUR', total: 165.3, ageGroups: [100.3, 10, 50, 5] },
-        { currency: 'USD', total: 7, ageGroups: [7, 0, 0, 0] },
+        { currency: 'EUR', total: '165.30', ageGroups: ['100.30', '10.00', '50.00', '5.00'] },
+        { currency: 'USD', total: '7.00', ageGroups: ['7.00', '0.00', '0.00', '0.00'] },
       ],
       complete: true,
     });

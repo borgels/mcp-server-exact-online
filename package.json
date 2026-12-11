@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-exact-online",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "mcpName": "io.github.borgels/mcp-server-exact-online",
   "description": "Unofficial MCP server for Exact Online: relations, sales and purchase invoices, orders, quotations, journal entries, items, projects, time, documents and reports.",
   "type": "module",

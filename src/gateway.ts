@@ -1,7 +1,8 @@
 import { z } from 'zod/v4';
 import { UNTRUSTED_CONTENT_NOTE } from './exact/annotations.js';
 import { ExactClient, isRegion, REGIONS, type ExactClientOptions, type ExactRegion } from './exact/client.js';
-import { parseDivision } from './exact/values.js';
+import { isDivision, parseDivision } from './exact/values.js';
+import { records } from './exact/resources.js';
 import {
   isToolDisabled,
   resolveInstancePolicy,
@@ -61,8 +62,10 @@ import {
  * What no policy can turn on: a request outside the client's fixed list of
  * writes (src/exact/client.ts, ALLOWED_WRITES), a write body with bank
  * details or a division (writeBodyRefusal). A DELETE is sent only for a
- * sales invoice that is not processed, a draft quotation or a draft time
- * entry, each read right before. There is no change of the chart of
+ * sales invoice that is not processed, a draft quotation, a draft time
+ * entry, or a line of a document that is still open for changes (a sales
+ * invoice not processed, a sales or purchase order, a quotation), each read
+ * right before. There is no change of the chart of
  * accounts, VAT codes, journals, bank accounts, users, roles or settings, no
  * payment run, and no tool that names a receiver of money or mail.
  */
@@ -87,6 +90,12 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, when the tool has one.
+   * A successful call then returns its data as `structuredContent` in this form. Absent for a tool that passes Exact's
+   * records on as they are.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -126,6 +135,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
    * True when the tool can read more than its name says (anything in the
@@ -179,9 +190,9 @@ export interface ExactGatewayOptions
  * strict mode unless format plugins are installed, and zod already checks
  * these values when the call runs.
  */
-function toGatewayJsonSchema(tool: ToolDefinition): GatewayJsonObject {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(tool.inputSchema, {
-    io: 'input',
+function toGatewayJsonSchema(zodSchema: z.ZodObject, io: 'input' | 'output' = 'input'): GatewayJsonObject {
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(zodSchema, {
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
     },
@@ -200,7 +211,8 @@ function toGatewayDefinition(tool: ToolDefinition): GatewayToolDefinition {
     description: tool.description,
     riskLevel: tool.annotations.readOnlyHint ? 'read' : tool.annotations.destructiveHint ? 'destructive' : 'write',
     enabledByDefault: tool.annotations.readOnlyHint,
-    inputSchema: toGatewayJsonSchema(tool),
+    inputSchema: toGatewayJsonSchema(tool.inputSchema),
+    ...(tool.outputSchema ? { outputSchema: toGatewayJsonSchema(tool.outputSchema, 'output') } : {}),
   };
 }
 
@@ -536,6 +548,74 @@ function buildGateway(options: ExactGatewayOptions, credentials: ExactCredential
     } catch (error) {
       return errorResult(formatUnknownError(error, redactor), failureMetadata(error));
     }
+  }
+}
+
+/** One administration the connected user can open, as listExactDivisions gives it. */
+export interface ExactDivision {
+  readonly division: number;
+  readonly name: string | null;
+  readonly country: string | null;
+  readonly currency: string | null;
+  /** True for the division the user works in by default in Exact Online (Me.CurrentDivision). */
+  readonly current: boolean;
+}
+
+export interface ExactDivisionsOptions
+  extends Omit<ExactClientOptions, 'division' | 'region' | 'clientId' | 'clientSecret' | 'refreshToken' | 'credentialEnv'> {
+  region: ExactRegion;
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+}
+
+/**
+ * For a host connecting an administration (issue #9): the administrations the
+ * connected user can open, with number, name, country and currency, read with
+ * the app's credentials and the refresh token of the consent. Exact rotates
+ * the refresh token when the access is renewed: the new one goes to
+ * `onRefreshToken` before this returns, and the host must save it. Reads only;
+ * no tool can switch an instance to another division, so the host picks one
+ * here and creates the instance with it. Errors are redacted with these
+ * credentials; Exact's own texts are never passed on.
+ */
+export async function listExactDivisions(options: ExactDivisionsOptions): Promise<{ currentDivision: number; divisions: ExactDivision[] }> {
+  const given = givenSecrets(options as unknown as ExactGatewayOptions);
+  const guard = new SecretRedactor();
+  for (const form of given) guard.addSecret(form);
+  try {
+    const clientSecret = admittedSecret(options as unknown as ExactGatewayOptions, 'clientSecret');
+    const refreshToken = admittedSecret(options as unknown as ExactGatewayOptions, 'refreshToken');
+    const { region: _r, clientId: _c, clientSecret: _s, refreshToken: _t, ...clientOptions } = options;
+    const client = new ExactClient({
+      ...clientOptions,
+      region: requiredRegion(options as unknown as ExactGatewayOptions),
+      clientId: requiredClientId(options as unknown as ExactGatewayOptions),
+      clientSecret,
+      refreshToken,
+      credentialEnv: {},
+      allowCustomBaseUrl: clientOptions.allowCustomBaseUrl ?? false,
+    });
+    for (const form of given) client.redactor.addSecret(form);
+    try {
+      const { currentDivision, answer } = await client.divisionsOfUser<unknown>();
+      const { rows } = records(answer);
+      const divisions = rows
+        .filter(row => isDivision(row.Code))
+        .map(row => ({
+          division: row.Code as number,
+          name: typeof row.Description === 'string' ? row.Description : null,
+          country: typeof row.Country === 'string' && /^[A-Z]{2}$/.test(row.Country) ? row.Country : null,
+          currency: typeof row.Currency === 'string' && /^[A-Z]{3}$/.test(row.Currency) ? row.Currency : null,
+          current: row.Code === currentDivision,
+        }));
+      return { currentDivision, divisions };
+    } catch (error) {
+      throw sealedError(new Error(formatUnknownError(error, client.redactor)), ...given);
+    }
+  } catch (error) {
+    const message = guard.redact(error instanceof Error ? error.message : String(error));
+    throw error instanceof ConfigError ? new ConfigError(message) : new Error(message);
   }
 }
 

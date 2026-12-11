@@ -47,10 +47,25 @@ Every tool, what it refuses, and how the server deals with Exact Online's limits
 | `exact_create_document` / `exact_attach_file` *(write)* | File a document and attach a file to it (at most 7 MB). |
 | `exact_get_balance_sheet` / `exact_get_profit_and_loss` | A financial year's balance sheet or profit and loss in a fixed form: per account debit, credit and amount over the periods asked for, totals (with profit), the currency, and the year, periods and their dates (a financial year need not be a calendar year). |
 | `exact_list_employees` / `exact_list_employments` | Employees and employments, read only; private details and identification numbers are not listed. |
+| `exact_change_sales_invoice_lines` / `exact_change_sales_order_lines` / `exact_change_quotation_lines` *(write)* | Add, change and remove lines of an invoice that is not processed, an order that is open or partly delivered (never a line delivered or invoiced), or a quotation that is a draft or open. Each change is sent once; on a failure the error says what was done before it. |
+| `exact_list_purchase_invoices` / `exact_get_purchase_invoice` | Purchase invoices in the purchase module, with lines. |
+| `exact_create_purchase_order` / `exact_update_purchase_order` *(write)* | Create a purchase order with lines; change the header of one that is open or partly received. The supplier is not changed. |
+| `exact_change_purchase_order_lines` *(write)* | Change or remove lines of an open purchase order that were not received or invoiced. Exact takes no new line on an existing order. |
+| `exact_get_bank_entry` / `exact_list_cash_entries` / `exact_get_cash_entry` | Bank and cash entries with their lines. |
+| `exact_create_bank_entry` *(write)* | Book a bank or cash statement on general ledger accounts and relations; the journal decides which. Opening balance plus lines must make the closing balance. No bank account number is taken or sent, and no money moves. |
+| `exact_get_attachment_file` | The content of one attached file (base64, at most 5 MB), fetched from Exact's own download address for that attachment in this administration. Nothing is kept. |
+| `exact_list_sales_item_prices` / `exact_create_sales_item_price` / `exact_update_sales_item_price` *(write)* | Sales prices of items and price agreements with a customer or project. |
+| `exact_list_subscriptions` / `exact_get_subscription` | Subscriptions (recurring invoicing) with their lines. Read only. |
+| `exact_list_variable_mutations` / `exact_create_variable_mutation` / `exact_update_variable_mutation` *(write)* | Payroll days and hours of a period: worked, ill, on leave. A payroll component (an amount paid to a person) is never entered or changed. |
+| `exact_get_customer_overview` | One customer in a fixed form: what they owe per currency and how much is overdue, the latest invoices, open quotations and orders. |
+| `exact_get_project_overview` | One project in a fixed form: budget, hours by status and per employee, hours left, value of the hours. |
+| `exact_get_financial_overview` | The result for a financial year and range of periods against the same periods last year, and aged receivables and payables per currency, in a fixed form. |
+
+Seven tools answer in a fixed form (an MCP output schema): the four reports and the three overviews. Amounts there are decimal strings with two decimals (`"12400.50"`) next to a currency code, added up in cents; dates are ISO dates; a value Exact did not give is `null`. An answer that does not fit the form is passed on as text, never refused.
 
 Every change to an existing record reads it first and checks its status: a processed, booked, sent or decided record is refused with our own text, and nothing is sent. A delete answers with `deleted` and the record's number and status under `before`. Answers keep Exact's field names, with Exact's dates (`/Date(...)/`) as ISO dates and OData's `__metadata` and links to related records left out. Lists give at most 60 records a page and a `nextPageToken` for the next.
 
-Not covered yet (see the repository's issues): changing the lines of a sales invoice, order or quotation after it is made; purchase invoices and purchase orders in the purchase module (create and change); bank and cash entries (create); downloading a file; sales item prices; subscriptions; payroll mutations; a helper that lists the divisions a connection can open.
+Not covered yet (see the repository's issues): creating purchase invoices in the purchase module (purchase invoices are booked with `exact_create_purchase_entry`); changing subscriptions; payroll components. An embedding host lists the administrations a connection can open with `listExactDivisions` from `./gateway`.
 
 ## Rate limits and retries
 

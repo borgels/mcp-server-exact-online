@@ -263,6 +263,56 @@ export const COLLECTIONS = {
     'ID,ReportingYear,ReportingPeriod,BalanceType,GLAccount,GLAccountCode,GLAccountDescription,Amount,AmountDebit,AmountCredit,Count,Status,Type,CostCenterCode,CostUnitCode',
   ),
   financialPeriods: c('/financial/FinancialPeriods', 'ID', 'ID,FinYear,FinPeriod,StartDate,EndDate'),
+  purchaseOrderLines: c(
+    '/purchaseorder/PurchaseOrderLines',
+    'ID',
+    'ID,PurchaseOrderID,LineNumber,Item,ItemCode,ItemDescription,Description,QuantityInPurchaseUnits,Quantity,Unit,UnitPrice,NetPrice,Discount,AmountFC,VATCode,VATPercentage,VATAmount,ReceiptDate,ReceivedQuantity,InvoicedQuantity,Project,CostCenter,CostUnit,Notes',
+  ),
+  purchaseInvoices: c(
+    '/purchase/PurchaseInvoices',
+    'ID',
+    'ID,EntryNumber,Type,Status,Source,Supplier,InvoiceDate,DueDate,Currency,Amount,AmountFCExclVat,VATAmount,Journal,Description,YourRef,PaymentReference,FinancialYear,FinancialPeriod,Document,Modified',
+  ),
+  purchaseInvoiceLines: c(
+    '/purchase/PurchaseInvoiceLines',
+    'ID',
+    'ID,InvoiceID,LineNumber,Item,Description,Quantity,Unit,UnitPrice,NetPrice,Discount,Amount,Currency,VATCode,VATPercentage,VATAmount,PurchaseOrderLine,Project,CostCenter,CostUnit,Notes',
+  ),
+  bankEntryLines: c(
+    '/financialtransaction/BankEntryLines',
+    'ID',
+    'ID,EntryID,LineNumber,Date,GLAccount,GLAccountCode,GLAccountDescription,Account,AccountCode,AccountName,Description,OurRef,AmountFC,AmountDC,AmountVATFC,VATCode,VATPercentage,Project,CostCenter,CostUnit,Document,Notes',
+  ),
+  cashEntries: c(
+    '/financialtransaction/CashEntries',
+    'EntryID',
+    'EntryID,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,Currency,OpeningBalanceFC,ClosingBalanceFC,Status,StatusDescription,Created,Modified',
+  ),
+  cashEntryLines: c(
+    '/financialtransaction/CashEntryLines',
+    'ID',
+    'ID,EntryID,LineNumber,Date,GLAccount,GLAccountCode,GLAccountDescription,Account,AccountCode,AccountName,Description,OurRef,AmountFC,AmountDC,AmountVATFC,VATCode,VATPercentage,Project,CostCenter,CostUnit,Document,Notes',
+  ),
+  salesItemPrices: c(
+    '/logistics/SalesItemPrices',
+    'ID',
+    'ID,Item,ItemCode,ItemDescription,Account,AccountName,Project,ProjectDescription,Currency,Price,Quantity,Unit,NumberOfItemsPerUnit,StartDate,EndDate,Modified',
+  ),
+  subscriptions: c(
+    '/subscription/Subscriptions',
+    'EntryID',
+    'EntryID,Number,Description,SubscriptionType,SubscriptionTypeDescription,OrderedBy,OrderedByName,InvoiceTo,InvoiceToName,Currency,StartDate,EndDate,CancellationDate,InvoicingStartDate,InvoicedTo,InvoiceDay,PaymentCondition,Project,Printed,BlockEntry,Modified',
+  ),
+  subscriptionLines: c(
+    '/subscription/SubscriptionLines',
+    'ID',
+    'ID,EntryID,LineNumber,LineType,LineTypeDescription,Item,ItemDescription,Description,Quantity,UnitCode,UnitPrice,NetPrice,Discount,AmountFC,VATCode,FromDate,ToDate,Notes',
+  ),
+  variableMutations: c(
+    '/payroll/VariableMutations',
+    'ID',
+    'ID,EmployeeID,EmployeeHID,PayrollYear,PayrollPeriod,Type,EntryFieldType,PayrollComponent,PayrollComponentID,Value,Description,Notes',
+  ),
   employees: c('/payroll/Employees', 'ID', 'ID,Code,FullName,FirstName,LastName,BusinessEmail,BusinessPhone,StartDate,EndDate,IsActive,Manager,LocationDescription'),
   employments: c('/payroll/Employments', 'ID', 'ID,Employee,EmployeeFullName,EmploymentNumber,StartDate,EndDate,ReasonEndDescription,Modified'),
 } as const satisfies Record<string, Collection>;

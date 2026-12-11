@@ -483,7 +483,16 @@ export class ExactClient implements UpstreamClient {
         const raw = Buffer.from(bytes);
         const swapped = Buffer.from(raw.subarray(0, raw.length - (raw.length % 2)));
         swapped.swap16();
-        const texts = [raw.toString('latin1'), raw.toString('utf8'), raw.toString('utf16le'), raw.subarray(1).toString('utf16le'), swapped.toString('utf16le')];
+        const odd = Buffer.from(raw.subarray(1, 1 + ((raw.length - 1) - ((raw.length - 1) % 2))));
+        odd.swap16();
+        const texts = [
+          raw.toString('latin1'),
+          raw.toString('utf8'),
+          raw.toString('utf16le'),
+          raw.subarray(1).toString('utf16le'),
+          swapped.toString('utf16le'),
+          odd.toString('utf16le'),
+        ];
         for (const text of texts) {
           if (this.redactor.redact(text) !== text) throw new Error(ATTACHMENT_WITHHELD);
         }

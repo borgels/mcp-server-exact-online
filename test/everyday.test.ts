@@ -352,11 +352,12 @@ describe('overviews in a fixed form', () => {
 
   it('compares the result with the same calendar dates last year, by dates and not by period numbers', async () => {
     // This year runs July-June in 12 periods; last year was a first year of 18 months (January 2025 - June 2026).
+    const monthEnd = (ym: string) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const month = (year: number, index: number) => `${year + Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
     const periods = (year: number): Array<Record<string, unknown>> =>
       year === 2026
-        ? Array.from({ length: 12 }, (_, i) => ({ FinYear: 2026, FinPeriod: i + 1, StartDate: `${month(2026, i + 6)}-01`, EndDate: `${month(2026, i + 6)}-28` }))
-        : Array.from({ length: 18 }, (_, i) => ({ FinYear: 2025, FinPeriod: i + 1, StartDate: `${month(2025, i)}-01`, EndDate: `${month(2025, i)}-28` }));
+        ? Array.from({ length: 12 }, (_, i) => ({ FinYear: 2026, FinPeriod: i + 1, StartDate: `${month(2026, i + 6)}-01`, EndDate: monthEnd(month(2026, i + 6)) }))
+        : Array.from({ length: 18 }, (_, i) => ({ FinYear: 2025, FinPeriod: i + 1, StartDate: `${month(2025, i)}-01`, EndDate: monthEnd(month(2025, i)) }));
     const asked: string[] = [];
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));
@@ -379,9 +380,9 @@ describe('overviews in a fixed form', () => {
     expect(result.structuredContent).toMatchObject({
       currency: 'EUR',
       startDate: '2026-07-01',
-      endDate: '2026-09-28',
+      endDate: '2026-09-30',
       profit: '1000.00',
-      previousYear: { financialYear: 2025, fromPeriod: 7, toPeriod: 9, startDate: '2025-07-01', endDate: '2025-09-28', profit: '800.00' },
+      previousYear: { financialYear: 2025, fromPeriod: 7, toPeriod: 9, startDate: '2025-07-01', endDate: '2025-09-30', profit: '800.00' },
       complete: true,
     });
     expect(asked[1]).toContain('ReportingPeriod ge 7 and ReportingPeriod le 9');
@@ -585,19 +586,22 @@ describe('fixes from the second review', () => {
       Array.from({ length: count }, (_, i) => {
         const y = year + Math.floor((startMonth - 1 + i) / 12);
         const m = String(((startMonth - 1 + i) % 12) + 1).padStart(2, '0');
-        return { period: i + 1, start: `${y}-${m}-01`, end: `${y}-${m}-28` };
+        return { period: i + 1, start: `${y}-${m}-01`, end: new Date(Date.UTC(y, Number(m), 0)).toISOString().slice(0, 10) };
       });
     // An 18-month year (July 2026 - December 2027) against a 12-month year before it (July 2025 - June 2026).
-    expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2027-12-28')).toBeUndefined();
+    expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2027-12-31')).toBeUndefined();
     // Quarters a year earlier do not cover a single month closely enough.
     const quarters = [
       { period: 1, start: '2025-07-01', end: '2025-09-30' },
       { period: 2, start: '2025-10-01', end: '2025-12-31' },
     ];
     expect(matchingPeriods(quarters, '2026-08-01', '2026-08-28')).toBeUndefined();
-    expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2026-09-28')).toEqual({ from: 1, to: 3 });
+    expect(matchingPeriods(months(2025, 12, 7), '2026-07-01', '2026-09-30')).toEqual({ from: 1, to: 3 });
     // A missing period in between is no comparison either.
-    expect(matchingPeriods(months(2025, 12, 7).filter(entry => entry.period !== 2), '2026-07-01', '2026-09-28')).toBeUndefined();
+    expect(matchingPeriods(months(2025, 12, 7).filter(entry => entry.period !== 2), '2026-07-01', '2026-09-30')).toBeUndefined();
+    // Nor are a few days with no period.
+    const gap = months(2025, 12, 7).map(entry => (entry.period === 2 ? { ...entry, start: '2025-08-04' } : entry));
+    expect(matchingPeriods(gap, '2026-07-01', '2026-09-30')).toBeUndefined();
   });
 
   it('withholds an attached file that holds a secret of the connection, before it is encoded', async () => {
@@ -614,7 +618,8 @@ describe('fixes from the second review', () => {
     expect(JSON.stringify(result)).not.toContain(Buffer.from(`note ${CLIENT_SECRET} end`).toString('base64'));
     expect(JSON.stringify(result)).not.toContain(CLIENT_SECRET);
     // Also written as UTF-16, both ways round.
-    for (const bytes of [Buffer.from(`x ${CLIENT_SECRET}`, 'utf16le'), Buffer.from(`x ${CLIENT_SECRET}`, 'utf16le').swap16()]) {
+    const be = Buffer.from(`x ${CLIENT_SECRET}`, 'utf16le').swap16();
+    for (const bytes of [Buffer.from(`x ${CLIENT_SECRET}`, 'utf16le'), be, Buffer.concat([Buffer.from([0x41]), be])]) {
       const sixteen = vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         if (url.startsWith(`${API}/documents/DocumentAttachments`)) return Response.json({ d: { ID: FILE, FileName: 'x.txt', FileSize: 80 } });

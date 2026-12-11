@@ -875,7 +875,20 @@ async function changeLinesOf(
     await step(`change of line ${lineId.toLowerCase()}`, () => client.put(lineKey(lineId), mapped(fields, target.fields)));
   }
   for (const id of input.remove ?? []) {
-    await step(`removal of line ${id.toLowerCase()}`, () => client.delete(lineKey(id)));
+    await step(`removal of line ${id.toLowerCase()}`, async () => {
+      // Read right before each delete: the document must still be open for changes, and the line still on it and
+      // without history (delivered, received or invoiced). The checks above were made before the earlier changes.
+      const now = await getOne(client, target.parent, input.parentId, target.parentIdName);
+      requireStatus(now, target.editable, target.what, 'changed', target.statusField);
+      const line = await getOne(client, target.lines, id, 'lineId');
+      if (String(line[target.parentField] ?? '').toLowerCase() !== input.parentId.toLowerCase()) {
+        throw new Error(`Refused: line ${id.toLowerCase()} is not a line of this ${target.what}.`);
+      }
+      if ((target.historyFields ?? []).some(field => nonZero(line[field]))) {
+        throw new Error(`Refused: line ${id.toLowerCase()} was delivered, received or invoiced, wholly or in part.`);
+      }
+      return client.delete(lineKey(id));
+    });
   }
   const after = await getOne(client, target.parent, input.parentId, target.parentIdName);
   return {

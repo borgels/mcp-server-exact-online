@@ -35,6 +35,7 @@ describe('lines of a sales invoice, order or quotation', () => {
     [`GET ${API}/salesinvoice/SalesInvoiceLines`]: list(lines),
     [`POST ${API}/salesinvoice/SalesInvoiceLines`]: created({ ID: g(62) }),
     [`PUT ${at('/salesinvoice/SalesInvoiceLines', g(60))}`]: { status: 204 },
+    [`GET ${at('/salesinvoice/SalesInvoiceLines', g(61))}`]: one({ ID: g(61), InvoiceID: INVOICE }),
     [`DELETE ${at('/salesinvoice/SalesInvoiceLines', g(61))}`]: { status: 204 },
   });
 
@@ -86,6 +87,25 @@ describe('lines of a sales invoice, order or quotation', () => {
     expect(result.isError).toBe(true);
     expect(texts(result).join(' ')).toContain('Done before it: new line 1.');
     expect(writes().map(call => call.method)).toEqual(['POST', 'PUT']);
+  });
+
+  it('reads the invoice again right before each delete, and stops when it was processed in the meantime', async () => {
+    let reads = 0;
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input).split('?')[0];
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url === at('/salesinvoice/SalesInvoices', INVOICE)) {
+        reads += 1;
+        return Response.json({ d: { InvoiceID: INVOICE, Status: reads === 1 ? 20 : 50 } });
+      }
+      if (method === 'GET' && url === `${API}/salesinvoice/SalesInvoiceLines`) return Response.json({ d: { results: [{ ID: g(60), InvoiceID: INVOICE }, { ID: g(61), InvoiceID: INVOICE }] } });
+      if (method === 'DELETE') return new Response(null, { status: 204 });
+      return new Response(null, { status: 404 });
+    });
+    const gw = testGateway({ accessToken: KEY, fetchImpl, policy: { enableWrites: true }, maxAttempts: 1 });
+    const result = await gw.callTool('change_sales_invoice_lines', { invoiceId: INVOICE, remove: [g(61)] });
+    expect(result.isError).toBe(true);
+    expect(fetchImpl.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
   });
 
   it('refuses a sales order line that was delivered or invoiced', async () => {
@@ -142,6 +162,7 @@ describe('purchase orders', () => {
         { ID: g(50), PurchaseOrderID: ORDER, ReceivedQuantity: 0, InvoicedQuantity: 0 },
         { ID: g(51), PurchaseOrderID: ORDER, ReceivedQuantity: 2 },
       ]),
+      [`GET ${at('/purchaseorder/PurchaseOrderLines', g(50))}`]: one({ ID: g(50), PurchaseOrderID: ORDER, ReceivedQuantity: 0 }),
       [`DELETE ${at('/purchaseorder/PurchaseOrderLines', g(50))}`]: { status: 204 },
     });
     expect((await gw.callTool('change_purchase_order_lines', { purchaseOrderId: ORDER, remove: [g(51)] })).isError).toBe(true);
@@ -285,6 +306,7 @@ describe('overviews in a fixed form', () => {
       [`GET ${API}/cashflow/Receivables`]: list([
         { ID: g(30), Currency: 'EUR', AmountFC: 100.1, DueDate: '/Date(1793836800000)/' },
         { ID: g(31), Currency: 'EUR', AmountFC: 0.2, DueDate: '/Date(1798761600000)/' },
+        { ID: g(32), Currency: 'EUR', AmountFC: -30, DueDate: '/Date(1793836800000)/' },
       ]),
       [`GET ${API}/salesinvoice/SalesInvoices`]: list([{ InvoiceID: g(3), InvoiceNumber: 26001, InvoiceDate: '/Date(1793836800000)/', Status: 50, Currency: 'EUR', AmountFC: 100.1 }]),
       [`GET ${API}/crm/Quotations`]: list([{ QuotationID: g(9), QuotationNumber: 5, Status: 25, Currency: 'EUR', AmountFC: 500 }]),
@@ -293,12 +315,13 @@ describe('overviews in a fixed form', () => {
     const result = await gw.callTool('get_customer_overview', { accountId: g(21), asOf: '2026-12-01' });
     expect(result.isError, texts(result).join(' ')).toBeUndefined();
     const data = result.structuredContent as Record<string, unknown>;
-    expect(data.receivables).toEqual([{ currency: 'EUR', count: 2, open: '100.30', overdue: '100.10', oldestDueDate: '2026-11-05' }]);
+    // The credit note lowers what is open and overdue; it never adds to it.
+    expect(data.receivables).toEqual([{ currency: 'EUR', count: 3, open: '70.30', overdue: '70.10', oldestDueDate: '2026-11-05' }]);
     expect(data.recentInvoices).toEqual([{ id: g(3), number: 26001, date: '2026-11-05', dueDate: null, status: 50, currency: 'EUR', amount: '100.10' }]);
     expect(data).toMatchObject({ code: '21', name: 'Bakkerij Voorbeeld', complete: true });
     const tool = EXACT_TOOLS.find(t => t.name === 'exact_get_customer_overview')!;
     expect(tool.outputSchema!.safeParse(data).success).toBe(true);
-    expect(calls().find(call => call.url.endsWith('/Receivables'))!.query.$filter).toBe(`Account eq guid'${g(21)}' and Status eq 20`);
+    expect(calls().find(call => call.url.endsWith('/Receivables'))!.query.$filter).toBe(`Account eq guid'${g(21)}' and (Status eq 20 or Status eq 30)`);
     expect(calls().find(call => call.url.endsWith('/SalesInvoices'))!.query.$orderby).toBe('InvoiceDate desc');
   });
 
@@ -327,23 +350,102 @@ describe('overviews in a fixed form', () => {
     });
   });
 
-  it('gives a financial overview with the result against the same periods of the previous year', async () => {
-    const balance = (year: number, credit: number) => ({ BalanceType: 'W', ReportingYear: year, ReportingPeriod: 1, GLAccount: g(80), GLAccountCode: '8000', Amount: -credit, AmountDebit: 0, AmountCredit: credit });
+  it('compares the result with the same calendar dates last year, by dates and not by period numbers', async () => {
+    // This year runs July-June in 12 periods; last year was a first year of 18 months (January 2025 - June 2026).
+    const month = (year: number, index: number) => `${year + Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
+    const periods = (year: number): Array<Record<string, unknown>> =>
+      year === 2026
+        ? Array.from({ length: 12 }, (_, i) => ({ FinYear: 2026, FinPeriod: i + 1, StartDate: `${month(2026, i + 6)}-01`, EndDate: `${month(2026, i + 6)}-28` }))
+        : Array.from({ length: 18 }, (_, i) => ({ FinYear: 2025, FinPeriod: i + 1, StartDate: `${month(2025, i)}-01`, EndDate: `${month(2025, i)}-28` }));
+    const asked: string[] = [];
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));
       const path = url.pathname.replace(`/api/v1/${DIVISION}`, '');
+      const filter = url.searchParams.get('$filter') ?? '';
+      if (path === '/financial/FinancialPeriods') return Response.json({ d: { results: periods(filter.includes('2026') ? 2026 : 2025) } });
       if (path === '/financial/ReportingBalance') {
-        const year = url.searchParams.get('$filter')!.includes('2026') ? 2026 : 2025;
-        return Response.json({ d: { results: [balance(year, year === 2026 ? 1000 : 800)] } });
+        asked.push(filter);
+        const year = filter.includes('ReportingYear eq 2026') ? 2026 : 2025;
+        const credit = year === 2026 ? 1000 : 800;
+        return Response.json({ d: { results: [{ BalanceType: 'W', ReportingYear: year, ReportingPeriod: 1, GLAccount: g(80), GLAccountCode: '8000', Amount: -credit, AmountDebit: 0, AmountCredit: credit }] } });
       }
       if (path === '/system/Divisions') return Response.json({ d: { results: [{ Code: DIVISION, Currency: 'EUR' }] } });
       return Response.json({ d: { results: [] } });
     });
     const gw = testGateway({ accessToken: KEY, fetchImpl, policy: {} });
-    const result = await gw.callTool('get_financial_overview', { year: 2026, toPeriod: 1 });
+    // Periods 1-3 of 2026: July to September 2026. The same dates a year earlier are periods 7-9 of the 18-month year.
+    const result = await gw.callTool('get_financial_overview', { year: 2026, fromPeriod: 1, toPeriod: 3 });
     expect(result.isError, texts(result).join(' ')).toBeUndefined();
-    expect(result.structuredContent).toMatchObject({ currency: 'EUR', result: { profit: '1000.00', previousYearProfit: '800.00' }, complete: true });
+    expect(result.structuredContent).toMatchObject({
+      currency: 'EUR',
+      startDate: '2026-07-01',
+      endDate: '2026-09-28',
+      profit: '1000.00',
+      previousYear: { financialYear: 2025, fromPeriod: 7, toPeriod: 9, startDate: '2025-07-01', endDate: '2025-09-28', profit: '800.00' },
+      complete: true,
+    });
+    expect(asked[1]).toContain('ReportingPeriod ge 7 and ReportingPeriod le 9');
     expect(EXACT_TOOLS.find(t => t.name === 'exact_get_financial_overview')!.outputSchema!.safeParse(result.structuredContent).success).toBe(true);
+  });
+
+  it('lists the customers to chase, the largest overdue amount first, with credit notes lowering the amount', async () => {
+    const { gw, calls } = fake(
+      {
+        [`GET ${API}/cashflow/Receivables`]: list([
+          { Account: g(21), AccountCode: ' 21', AccountName: 'Bakkerij Voorbeeld', Currency: 'EUR', AmountFC: 100, DueDate: '/Date(1793836800000)/' },
+          { Account: g(21), AccountName: 'Bakkerij Voorbeeld', Currency: 'EUR', AmountFC: -40, DueDate: '/Date(1793836800000)/' },
+          { Account: g(22), AccountName: 'Studio Voorbeeld', Currency: 'EUR', AmountFC: 500, DueDate: '/Date(1793836800000)/' },
+          { Account: g(23), AccountName: 'Not yet due', Currency: 'EUR', AmountFC: 900, DueDate: '/Date(1798761600000)/' },
+        ]),
+      },
+      {},
+    );
+    const result = await gw.callTool('get_debtor_follow_up', { asOf: '2026-12-01' });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    expect(result.structuredContent).toEqual({
+      asOf: '2026-12-01',
+      minDaysOverdue: 0,
+      customers: [
+        { accountId: g(22), code: null, name: 'Studio Voorbeeld', currency: 'EUR', open: '500.00', overdue: '500.00', overdueInvoices: 1, oldestDueDate: '2026-11-05', daysOverdue: 26 },
+        { accountId: g(21), code: '21', name: 'Bakkerij Voorbeeld', currency: 'EUR', open: '60.00', overdue: '60.00', overdueInvoices: 1, oldestDueDate: '2026-11-05', daysOverdue: 26 },
+      ],
+      totals: [{ currency: 'EUR', overdue: '560.00', customers: 2 }],
+      complete: true,
+    });
+    expect(calls()[0]!.query.$filter).toBe('(Status eq 20 or Status eq 30)');
+  });
+
+  it('gives the cash position: the booked balance of bank, cash, card and payment accounts at the end of a period', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const path = url.pathname.replace(`/api/v1/${DIVISION}`, '');
+      if (path === '/financial/GLAccounts') return Response.json({ d: { results: [{ ID: g(90), Code: '1100', Type: 12 }, { ID: g(91), Code: '1000', Type: 10 }] } });
+      if (path === '/financial/ReportingBalance') {
+        return Response.json({
+          d: {
+            results: [
+              { BalanceType: 'B', ReportingYear: 2026, ReportingPeriod: 0, GLAccount: g(90), GLAccountCode: '1100', GLAccountDescription: 'Bank', Amount: 1000, AmountDebit: 1000, AmountCredit: 0 },
+              { BalanceType: 'B', ReportingYear: 2026, ReportingPeriod: 3, GLAccount: g(90), GLAccountCode: '1100', GLAccountDescription: 'Bank', Amount: -250.5, AmountDebit: 0, AmountCredit: 250.5 },
+              { BalanceType: 'B', ReportingYear: 2026, ReportingPeriod: 3, GLAccount: g(91), GLAccountCode: '1000', GLAccountDescription: 'Kas', Amount: 40, AmountDebit: 40, AmountCredit: 0 },
+              { BalanceType: 'B', ReportingYear: 2026, ReportingPeriod: 3, GLAccount: g(92), GLAccountCode: '1300', GLAccountDescription: 'Debiteuren', Amount: 9999, AmountDebit: 9999, AmountCredit: 0 },
+            ],
+          },
+        });
+      }
+      if (path === '/system/Divisions') return Response.json({ d: { results: [{ Code: DIVISION, Currency: 'EUR' }] } });
+      return Response.json({ d: { results: [] } });
+    });
+    const gw = testGateway({ accessToken: KEY, fetchImpl, policy: {} });
+    const result = await gw.callTool('get_cash_position', { year: 2026, toPeriod: 3 });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      currency: 'EUR',
+      accounts: [
+        { glAccountId: g(91), code: '1000', kind: 'cash', balance: '40.00' },
+        { glAccountId: g(90), code: '1100', kind: 'bank', balance: '749.50' },
+      ],
+      total: '789.50',
+    });
   });
 
   it('lists the form in the catalog and on the MCP server, and returns structuredContent the SDK client checks', async () => {
@@ -352,7 +454,9 @@ describe('overviews in a fixed form', () => {
       'get_aged_payables',
       'get_aged_receivables',
       'get_balance_sheet',
+      'get_cash_position',
       'get_customer_overview',
+      'get_debtor_follow_up',
       'get_financial_overview',
       'get_profit_and_loss',
       'get_project_overview',
@@ -438,6 +542,32 @@ describe('the administrations a connection can open (listExactDivisions)', () =>
       ],
     });
     expect(saved).toEqual([rotatedFor(refreshToken)]);
+  });
+
+  it('waits for the host to save the rotated refresh token, and fails with our own text when the save fails', async () => {
+    const inner = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input).split('?')[0];
+      if (url === `${BASE}/api/v1/current/Me`) return Response.json({ d: { results: [{ CurrentDivision: DIVISION }] } });
+      if (url === `${API}/system/Divisions`) return Response.json({ d: { results: [{ Code: DIVISION }] } });
+      return new Response(null, { status: 404 });
+    });
+    let saved = false;
+    const slow = async () => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      saved = true;
+    };
+    const base = { region: 'nl' as const, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, fetchImpl: withToken(inner) };
+    await listExactDivisions({ ...base, refreshToken: 'rt-consent-6666-7777-8888', onRefreshToken: slow });
+    expect(saved).toBe(true);
+    await expect(
+      listExactDivisions({
+        ...base,
+        refreshToken: 'rt-consent-9999-0000-1111',
+        onRefreshToken: async () => {
+          throw new Error('disk full');
+        },
+      }),
+    ).rejects.toThrow(/could not save it/);
   });
 
   it('never passes a secret on in its error', async () => {

@@ -212,7 +212,7 @@ export const COLLECTIONS = {
   transactionLines: c(
     '/financialtransaction/TransactionLines',
     'ID',
-    'ID,EntryID,EntryNumber,Date,DueDate,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,Account,AccountCode,AccountName,Description,AmountDC,AmountFC,AmountVATFC,Currency,InvoiceNumber,PaymentReference,Type,Status,Project,CostCenter,CostUnit',
+    'ID,EntryID,EntryNumber,Date,DueDate,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,Account,AccountCode,AccountName,Description,AmountDC,AmountFC,AmountVATBaseFC,AmountVATFC,VATCode,VATPercentage,Currency,InvoiceNumber,PaymentReference,Type,Status,Project,ProjectCode,CostCenter,CostUnit',
   ),
   bankEntries: c(
     '/financialtransaction/BankEntries',

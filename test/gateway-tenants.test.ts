@@ -386,6 +386,8 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   get_customer_overview: { accountId: g(21), asOf: '2026-12-01' },
   get_project_overview: { projectId: g(13) },
   get_financial_overview: { year: 2026, toPeriod: 10 },
+  get_debtor_follow_up: { asOf: '2026-12-01' },
+  get_cash_position: { year: 2026, toPeriod: 10 },
 };
 
 /** The key field and the status of a record catalogFetch keeps, by collection. */

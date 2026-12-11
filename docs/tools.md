@@ -31,7 +31,7 @@ Every tool, what it refuses, and how the server deals with Exact Online's limits
 | `exact_list_receivables` / `exact_list_payments` | What customers owe and what is owed to suppliers, invoice by invoice. Read only. |
 | `exact_register_payment` *(write)* | Record in the books that an open invoice was paid: one bank or cash journal line on the open item's own relation and account, with the invoice number. Moves no money; no bank account, relation or receiver can be given. |
 | `exact_get_aged_receivables` / `exact_get_aged_payables` | Outstanding amounts per relation by age group, in a fixed form: the age group names, per relation the total and four amounts, totals per currency. |
-| `exact_list_transaction_lines` | The general ledger: booked lines of all journals. |
+| `exact_list_transaction_lines` | The general ledger: booked lines of all journals, with VAT code, VAT base and VAT amount; filter by account, relation or project. |
 | `exact_list_general_journal_entries` / `exact_get_general_journal_entry` | General (memorial) journal entries, with lines. |
 | `exact_create_general_journal_entry` *(write)* | Book a general journal entry; the lines must balance. |
 | `exact_list_bank_entries` | Bank statements booked in bank journals. Read only. |
@@ -59,9 +59,11 @@ Every tool, what it refuses, and how the server deals with Exact Online's limits
 | `exact_list_variable_mutations` / `exact_create_variable_mutation` / `exact_update_variable_mutation` *(write)* | Payroll days and hours of a period: worked, ill, on leave. A payroll component (an amount paid to a person) is never entered or changed. |
 | `exact_get_customer_overview` | One customer in a fixed form: what they owe per currency and how much is overdue, the latest invoices, open quotations and orders. |
 | `exact_get_project_overview` | One project in a fixed form: budget, hours by status and per employee, hours left, value of the hours. |
-| `exact_get_financial_overview` | The result for a financial year and range of periods against the same periods last year, and aged receivables and payables per currency, in a fixed form. |
+| `exact_get_financial_overview` | The result for a financial year and range of periods (a running year up to the period of today) against the same calendar dates last year, found by dates since two financial years need not have the same periods, and today's aged receivables and payables per currency, in a fixed form. |
+| `exact_get_debtor_follow_up` | Who to chase: every customer with something past due, open and overdue per currency, the number of overdue invoices, the oldest and its days overdue, the largest first. Credit notes lower the amounts. |
+| `exact_get_cash_position` | The booked balance of every bank, cash, credit card and payment service account at the end of a period, with the total. |
 
-Seven tools answer in a fixed form (an MCP output schema): the four reports and the three overviews. Amounts there are decimal strings with two decimals (`"12400.50"`) next to a currency code, added up in cents; dates are ISO dates; a value Exact did not give is `null`. An answer that does not fit the form is passed on as text, never refused.
+Nine tools answer in a fixed form (an MCP output schema): the four reports and the five overviews. Amounts there are decimal strings with two decimals (`"12400.50"`) next to a currency code, added up in cents; dates are ISO dates; a value Exact did not give is `null`. An answer that does not fit the form is passed on as text, never refused.
 
 Every change to an existing record reads it first and checks its status: a processed, booked, sent or decided record is refused with our own text, and nothing is sent. A delete answers with `deleted` and the record's number and status under `before`. Answers keep Exact's field names, with Exact's dates (`/Date(...)/`) as ISO dates and OData's `__metadata` and links to related records left out. Lists give at most 60 records a page and a `nextPageToken` for the next.
 

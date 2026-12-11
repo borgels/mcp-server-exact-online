@@ -569,6 +569,9 @@ export interface ExactDivisionsOptions
   refreshToken: string;
 }
 
+const DIVISIONS_SAVE_FAILED =
+  'Exact Online gave a new refresh token, but the host could not save it, so the connection cannot be kept. Connect again.';
+
 /**
  * For a host connecting an administration (issue #9): the administrations the
  * connected user can open, with number, name, country and currency, read with
@@ -586,9 +589,22 @@ export async function listExactDivisions(options: ExactDivisionsOptions): Promis
   try {
     const clientSecret = admittedSecret(options as unknown as ExactGatewayOptions, 'clientSecret');
     const refreshToken = admittedSecret(options as unknown as ExactGatewayOptions, 'refreshToken');
-    const { region: _r, clientId: _c, clientSecret: _s, refreshToken: _t, ...clientOptions } = options;
+    const { region: _r, clientId: _c, clientSecret: _s, refreshToken: _t, onRefreshToken: hostSave, ...clientOptions } = options;
+    // The host's save of a rotated refresh token is awaited before this returns: the client is let go afterwards, so a
+    // token the host failed to save would be lost with it. A failed save is our own fixed text, never the host's.
+    let saving: Promise<void> = Promise.resolve();
+    let saveFailed = false;
     const client = new ExactClient({
       ...clientOptions,
+      onRefreshToken: token => {
+        saving = saving.then(async () => {
+          try {
+            await hostSave?.(token);
+          } catch {
+            saveFailed = true;
+          }
+        });
+      },
       region: requiredRegion(options as unknown as ExactGatewayOptions),
       clientId: requiredClientId(options as unknown as ExactGatewayOptions),
       clientSecret,
@@ -598,7 +614,14 @@ export async function listExactDivisions(options: ExactDivisionsOptions): Promis
     });
     for (const form of given) client.redactor.addSecret(form);
     try {
-      const { currentDivision, answer } = await client.divisionsOfUser<unknown>();
+      let read: { currentDivision: number; answer: unknown };
+      try {
+        read = await client.divisionsOfUser<unknown>();
+      } finally {
+        await saving;
+      }
+      if (saveFailed) throw new Error(DIVISIONS_SAVE_FAILED);
+      const { currentDivision, answer } = read;
       const { rows } = records(answer);
       const divisions = rows
         .filter(row => isDivision(row.Code))

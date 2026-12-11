@@ -7,6 +7,9 @@
   or partly delivered, or a quotation that is a draft or open. The document is read and its status checked first, every
   line named must be on it, a sales order line that was delivered or invoiced is refused, and the last line is never
   removed. Each change is sent once; when one fails, the error says what was done before it and nothing after it is sent.
+- `exact_list_transaction_lines` gives the VAT code, VAT base and VAT amount and filters by project.
+- A line is removed only after the document and the line are read again right before the delete.
+- `listExactDivisions` waits for the host to save a rotated refresh token and fails with our own text when it cannot.
 - The purchase module (#7): `exact_list_purchase_invoices` and `exact_get_purchase_invoice` (with lines);
   `exact_create_purchase_order`, `exact_update_purchase_order` (open or partly received; the supplier is not changed) and
   `exact_change_purchase_order_lines` (change or remove lines of an open order that were not received or invoiced).
@@ -23,8 +26,12 @@
 - For a host (#9): `listExactDivisions` in `./gateway` lists the administrations the connected user can open (number, name,
   country, currency, the current one), and hands the rotated refresh token to `onRefreshToken`. No tool can switch
   division.
-- Answers in a fixed form (#13): `exact_get_customer_overview`, `exact_get_project_overview` and
-  `exact_get_financial_overview` answer an everyday question in one call, and they and the four reports declare an MCP
+- Answers in a fixed form (#13): `exact_get_customer_overview`, `exact_get_project_overview`,
+  `exact_get_financial_overview`, `exact_get_debtor_follow_up` (who to chase) and `exact_get_cash_position` (booked
+  balances of bank, cash, card and payment accounts) answer an everyday question in one call. Open items keep Exact's
+  sign (a credit note lowers what is open) and count items selected for collection; the financial overview compares
+  with the same calendar dates a year earlier, found by dates, since two financial years need not have the same
+  periods; rejected hours do not count against a project's budget. They and they and the four reports declare an MCP
   output schema, listed on the MCP server (with `structuredContent`) and in the gateway catalog (`outputSchema`).
   **Changed:** amounts in the reports are now decimal strings with two decimals (`"12400.50"`), not numbers.
 - The shared baseline of the server template (#13): the conformance test, the batch module, the pull request checklist

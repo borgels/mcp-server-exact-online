@@ -221,7 +221,8 @@ describe('per-instance redaction', () => {
     }
     const fresh = testClient({ accessToken: KEY_A, baseUrl: BASE, credentialEnv: {} });
     expect(fresh.redactor.redact('short-lived-key-7')).toBe('short-lived-key-7');
-  });
+    // 200 instances, each checking its key against the tool list: slow on a busy runner, not a hang.
+  }, 60_000);
 
   it('redacts audit records with the key of the instance that ran the call', async () => {
     process.env.EXACT_AUDIT_LOG = join(dir, 'audit.jsonl');

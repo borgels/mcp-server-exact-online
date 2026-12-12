@@ -43,21 +43,22 @@ Uses `exact_get_profit_and_loss`.
 | Area | What the assistant can do |
 |---|---|
 | Relations | Customers, suppliers and contacts: read, create and change (no bank details) |
-| Sales | Invoices and credit notes: draft, change, process and e-mail; sales entries, orders and quotations |
-| Purchases | Book purchase invoices and credit notes; read purchase orders |
-| Bookkeeping | Ledger, journal entries, receivables and payables, aged balances, balance sheet and profit and loss; record a payment in the books |
+| Sales | Invoices and credit notes: draft, change (also the lines), process and e-mail; sales entries, orders and quotations with their lines; sales prices; subscriptions (read) |
+| Purchases | Book purchase invoices and credit notes; read purchase invoices; create and change purchase orders |
+| Bookkeeping | Ledger, journal entries, bank and cash entries, receivables and payables, aged balances, balance sheet and profit and loss; record a payment in the books |
 | Items, projects and time | Read, create and change; write time as a draft or submitted |
-| Documents | File a document and attach a file |
-| Payroll | Employees and employments, read only |
+| Documents | File a document, attach a file, read an attached file |
+| Payroll | Employees and employments (read); days and hours worked, ill and on leave |
+| Overviews | One customer, one project, or how the business is doing, each in one answer in a fixed form |
 
 Every tool, with what it refuses, is in [docs/tools.md](docs/tools.md).
 
 ## Quick start
 
-Requires Node.js 22 or later, an Exact Online app and a connected administration (see [docs/configuration.md](docs/configuration.md#access-to-exact-online)). The package is not on npm; install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-exact-online/releases) (replace `0.1.1` with the version you want):
+Requires Node.js 22 or later, an Exact Online app and a connected administration (see [docs/configuration.md](docs/configuration.md#access-to-exact-online)). The package is not on npm; install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-exact-online/releases) (replace `0.2.0` with the version you want):
 
 ```bash
-npm install -g https://github.com/borgels/mcp-server-exact-online/releases/download/v0.1.1/mcp-server-exact-online-0.1.1.tgz
+npm install -g https://github.com/borgels/mcp-server-exact-online/releases/download/v0.2.0/mcp-server-exact-online-0.2.0.tgz
 ```
 
 This puts the `mcp-server-exact-online` command (the stdio server) on your PATH. Or build from source:
@@ -111,14 +112,33 @@ Add `EXACT_ENABLE_WRITES=true` to allow changes. All settings and the Docker ima
 
 What is kept, the security model and the threat model are in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-## Documentation
+## Tools
 
-- [docs/tools.md](docs/tools.md): every tool, rate limits and retries, and the sources.
-- [docs/configuration.md](docs/configuration.md): access to Exact Online, all settings, Docker and HTTP.
-- [docs/security.md](docs/security.md): data, security model and threat model.
-- [docs/embedding.md](docs/embedding.md): running the tools inside your own application (`./gateway`).
-- [docs/development.md](docs/development.md): development, project layout and releasing.
-- [CHANGELOG.md](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+Every tool, with what it reads or changes and what it refuses, is in [docs/tools.md](docs/tools.md), together with Exact's rate limits, the retries and the sources. The most used lookups answer in a fixed form (an MCP output schema).
+
+## Configuration
+
+Access to Exact Online (the app, the consent and the refresh token), every setting, Docker and the HTTP transport are in [docs/configuration.md](docs/configuration.md).
+
+## Embedding (`./gateway`)
+
+Running the tools inside your own application, with the host's policy, log and its own refresh of Exact's access, is in [docs/embedding.md](docs/embedding.md).
+
+## Threat model
+
+Text from Exact Online is written by customers, suppliers and colleagues, and is treated as data, never as instructions. The threats and how each is met are in [docs/security.md](docs/security.md#threat-model).
+
+## Security model
+
+What is kept (nothing of Exact's answers), what the audit log holds, and how secrets are kept out of errors, logs and results are in [docs/security.md](docs/security.md#security-model).
+
+## Development
+
+Project layout, tests and the shared conformance test are in [docs/development.md](docs/development.md). See also [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Releasing
+
+Push a tag `vX.Y.Z` that matches `package.json` and `server.json`; the release workflow attaches the tarball to a GitHub release for the tag. Details in [docs/development.md](docs/development.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

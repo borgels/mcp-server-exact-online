@@ -278,7 +278,7 @@ const BOOKED = g(7);
 /** The GUID a created record gets in catalogFetch. */
 const CREATED = g(3);
 /** Values for path segments that are not inputs. */
-const READ_BACK: Record<string, string> = { division: String(DIVISION) };
+const READ_BACK: Record<string, string> = { division: String(DIVISION), lineId: g(50) };
 
 const itemLine = { itemId: g(40), quantity: 2, unitPrice: 100 };
 const entryLine = { glAccountId: g(41), amount: 100, vatCode: '2' };
@@ -362,6 +362,32 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   get_profit_and_loss: { year: 2026, fromPeriod: 1, toPeriod: 10 },
   list_employees: { activeOnly: true },
   list_employments: {},
+  change_sales_invoice_lines: { invoiceId: g(3), add: [itemLine] },
+  change_sales_order_lines: { orderId: g(8), add: [itemLine] },
+  change_quotation_lines: { quotationId: g(9), add: [itemLine] },
+  list_purchase_invoices: { status: 20 },
+  get_purchase_invoice: { purchaseInvoiceId: g(16) },
+  create_purchase_order: { supplierId: g(23), lines: [{ itemId: g(40), quantity: 5 }] },
+  update_purchase_order: { purchaseOrderId: g(10), receiptDate: '2026-12-10' },
+  change_purchase_order_lines: { purchaseOrderId: g(10), update: [{ lineId: g(50), quantity: 4 }] },
+  get_bank_entry: { entryId: g(17) },
+  list_cash_entries: { financialYear: 2026 },
+  get_cash_entry: { entryId: g(18) },
+  create_bank_entry: { journalCode: '20', lines: [{ date: '2026-11-25', glAccountId: g(43), amount: 121, accountId: g(21) }] },
+  get_attachment_file: { attachmentId: g(19) },
+  list_sales_item_prices: { itemId: g(12) },
+  create_sales_item_price: { itemId: g(12), price: 9.5 },
+  update_sales_item_price: { priceId: g(24), price: 10 },
+  list_subscriptions: { customerId: g(21) },
+  get_subscription: { subscriptionId: g(25) },
+  list_variable_mutations: { payrollYear: 2026, payrollPeriod: 11 },
+  create_variable_mutation: { employeeId: g(26), payrollYear: 2026, payrollPeriod: 11, type: 'hours_worked', value: 8 },
+  update_variable_mutation: { mutationId: g(27), value: 6 },
+  get_customer_overview: { accountId: g(21), asOf: '2026-12-01' },
+  get_project_overview: { projectId: g(13) },
+  get_financial_overview: { year: 2026, toPeriod: 10 },
+  get_debtor_follow_up: { asOf: '2026-12-01' },
+  get_cash_position: { year: 2026, toPeriod: 10 },
 };
 
 /** The key field and the status of a record catalogFetch keeps, by collection. */
@@ -373,10 +399,17 @@ const RECORDS: Record<string, Record<string, unknown>> = {
   SalesEntries: { EntryID: '' },
   PurchaseEntries: { EntryID: '' },
   GeneralJournalEntries: { EntryID: '' },
-  PurchaseOrders: { PurchaseOrderID: '' },
+  PurchaseOrders: { PurchaseOrderID: '', OrderStatus: 10 },
   Receivables: { ID: '', Status: 20, Account: g(21), GLAccount: g(43), AmountFC: 121, Currency: 'EUR', InvoiceNumber: 26001 },
   BankEntries: { EntryID: '' },
   CashEntries: { EntryID: '' },
+  PurchaseOrderLines: { ID: '' },
+  PurchaseInvoices: { ID: '' },
+  DocumentAttachments: { ID: '', FileName: 'factuur.pdf', FileSize: 9 },
+  Employees: { ID: '', EmployeeHID: 1001 },
+  VariableMutations: { ID: '', Type: 2 },
+  SalesItemPrices: { ID: '' },
+  Subscriptions: { EntryID: '' },
 };
 
 /** Answers that let every tool run to its end: the record asked for, an empty list, a created record. */
@@ -404,6 +437,8 @@ async function catalogFetch(input: string | URL | Request, init?: RequestInit): 
     return Response.json({ d: { ...shape, [Object.keys(shape)[0] as string]: CREATED } }, { status: 201 });
   }
   if (collection === 'Journals') return Response.json({ d: { results: [{ Code: '20', Type: 12 }] } });
+  if (collection === 'PurchaseOrderLines') return Response.json({ d: { results: [{ ID: g(50), PurchaseOrderID: g(10) }, { ID: g(51), PurchaseOrderID: g(10) }] } });
+  if (path === '/docs/SysAttachment.aspx') return new Response('%PDF-1.4', { headers: { 'content-type': 'application/pdf' } });
   if (collection) return Response.json({ d: { results: [] } });
   return Response.json({}, { status: 404 });
 }

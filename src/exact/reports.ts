@@ -7,7 +7,8 @@ import { isGuid, isIsoDate } from './values.js';
  * account and period in ReportingBalance, one per relation in the aging
  * lists); the tools read every page of the rows asked for and give named
  * fields per account, totals, the currency and the period, never Exact's own
- * rows. Amounts are added up in cents, so totals do not drift.
+ * rows. Amounts are added up in cents, so totals do not drift, and given as
+ * decimal strings with two decimals ("12400.50").
  *
  * A financial year in Exact is not always a calendar year: periods are
  * numbered within the administration's financial year (period 0 holds the
@@ -23,7 +24,11 @@ export const REPORT_INCOMPLETE =
   'The report has more rows than one answer reads; the accounts and totals cover only part of it. Ask for fewer periods.';
 
 const toCents = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) : 0);
-const fromCents = (cents: number): number => cents / 100;
+/** Cents as a decimal string with two decimals ("12400.50"), written from the integer, never through a float. */
+const fromCents = (cents: number): string => {
+  const abs = Math.abs(Math.trunc(cents));
+  return `${cents < 0 ? '-' : ''}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+};
 const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 const currencyOf = (value: unknown): string | null => (typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : null);
 
@@ -72,7 +77,7 @@ interface AccountTotal {
   glAccountId: string | null;
   code: string | null;
   description: string | null;
-  /** In cents while adding up, in the currency's units in the answer. */
+  /** In cents while adding up. */
   debit: number;
   credit: number;
   amount: number;
@@ -112,7 +117,7 @@ export async function reportingBalanceReport(
     entry.amount += toCents(row.Amount);
     byAccount.set(keyOf, entry);
   }
-  const accounts: AccountTotal[] = [...byAccount.values()]
+  const accounts = [...byAccount.values()]
     .sort((a, b) => (a.code ?? '').localeCompare(b.code ?? '', 'en', { numeric: true }))
     .map(entry => ({ ...entry, debit: fromCents(entry.debit), credit: fromCents(entry.credit), amount: fromCents(entry.amount) }));
   const sum = (key: 'debit' | 'credit' | 'amount') => [...byAccount.values()].reduce((total, entry) => total + entry[key], 0);

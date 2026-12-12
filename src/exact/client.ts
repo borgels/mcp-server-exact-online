@@ -110,6 +110,10 @@ export const API_ROOT = '/api/v1';
 export const TOKEN_PATH = '/api/oauth2/token';
 /** The signed-in user and the division they work in; the only path outside a division. */
 export const ME_PATH = '/current/Me';
+/** Where Exact serves the content of an attached file (DocumentAttachments.Url), relative to the base URL. */
+export const ATTACHMENT_PATH = '/docs/SysAttachment.aspx';
+/** Our own text for a file withheld because it holds a secret of the connection. */
+export const ATTACHMENT_WITHHELD = 'Refused: the file holds a value that is kept secret by this connection, so it is not passed on. Open it in Exact Online.';
 
 const GUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 
@@ -125,8 +129,9 @@ const write = (method: 'POST' | 'PUT' | 'DELETE', rest: string) => ({
  * tool or a policy says. Never sent: the chart of accounts (GLAccounts), VAT
  * codes, journals, bank accounts and direct debit mandates, payment runs
  * (ProcessPayments), bank statement uploads, users, roles and settings, and
- * a DELETE of anything but a sales invoice, a quotation or a time entry,
- * which the tools send only for a draft whose status they read right before.
+ * a DELETE of anything but a sales invoice, a quotation, a time entry or a
+ * line of a sales invoice, sales order, quotation or purchase order, which
+ * the tools send only when the status they read right before allows it.
  */
 export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; path: RegExp }> = [
   write('POST', '/crm/Accounts'),
@@ -158,6 +163,26 @@ export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; 
   write('DELETE', '/project/TimeTransactions({key})'),
   write('POST', '/documents/Documents'),
   write('POST', '/documents/DocumentAttachments'),
+  // Lines of a document that is not processed, checked right before (issue #6).
+  write('POST', '/salesinvoice/SalesInvoiceLines'),
+  write('PUT', '/salesinvoice/SalesInvoiceLines({key})'),
+  write('DELETE', '/salesinvoice/SalesInvoiceLines({key})'),
+  write('POST', '/salesorder/SalesOrderLines'),
+  write('PUT', '/salesorder/SalesOrderLines({key})'),
+  write('DELETE', '/salesorder/SalesOrderLines({key})'),
+  write('POST', '/crm/QuotationLines'),
+  write('PUT', '/crm/QuotationLines({key})'),
+  write('DELETE', '/crm/QuotationLines({key})'),
+  // Purchase orders, and lines of an open one with nothing received or invoiced (issue #7).
+  write('POST', '/purchaseorder/PurchaseOrders'),
+  write('PUT', '/purchaseorder/PurchaseOrders({key})'),
+  write('PUT', '/purchaseorder/PurchaseOrderLines({key})'),
+  write('DELETE', '/purchaseorder/PurchaseOrderLines({key})'),
+  // Sales prices of items and variable payroll entries of days and hours (issue #11).
+  write('POST', '/logistics/SalesItemPrices'),
+  write('PUT', '/logistics/SalesItemPrices({key})'),
+  write('POST', '/payroll/VariableMutations'),
+  write('PUT', '/payroll/VariableMutations({key})'),
 ];
 
 /**
@@ -263,6 +288,11 @@ export interface UpstreamClient {
   post<T>(path: string, body: unknown): Promise<T>;
   put<T>(path: string, body: unknown): Promise<T>;
   delete<T>(path: string): Promise<T>;
+  /**
+   * The content of one file attached to a document in the instance's division, from Exact's own download address
+   * for it (built here, never taken from an answer), at most `maxBytes`. A read.
+   */
+  downloadAttachment(attachmentId: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string | null }>;
 }
 
 /** A view of the client that only allows reads. */
@@ -274,6 +304,7 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
     division: client.division,
     get: (path, query) => client.get(path, query),
     me: query => client.me(query),
+    downloadAttachment: (attachmentId, maxBytes) => client.downloadAttachment(attachmentId, maxBytes),
     post: refuse('POST'),
     put: refuse('PUT'),
     delete: refuse('DELETE'),
@@ -373,6 +404,24 @@ export class ExactClient implements UpstreamClient {
     return this.request<T>('GET', `${API_ROOT}${ME_PATH}`, query);
   }
 
+  /**
+   * The divisions the connected user can open, for a host choosing the one a connection works in (issue #9): Me's
+   * CurrentDivision, then system/Divisions read in that division. Works on a client made without a division. Reads
+   * only; the division of this client is never changed by it.
+   */
+  async divisionsOfUser<T>(): Promise<{ currentDivision: number; answer: T }> {
+    const me = (await this.request<unknown>('GET', `${API_ROOT}${ME_PATH}`, { $select: 'CurrentDivision' })) as {
+      d?: { results?: Array<{ CurrentDivision?: unknown }> } | Array<{ CurrentDivision?: unknown }>;
+    };
+    const rows = Array.isArray(me?.d) ? me.d : Array.isArray(me?.d?.results) ? me.d.results : [];
+    const current = parseDivision(rows[0]?.CurrentDivision);
+    if (current === undefined) throw new Error('Exact Online answered without the expected data. Nothing in the answer was used.');
+    const answer = await this.request<T>('GET', `${API_ROOT}/${current}/system/Divisions`, {
+      $select: 'Code,Description,Country,Currency,Status,Current',
+    });
+    return { currentDivision: current, answer };
+  }
+
   async post<T>(path: string, body: unknown): Promise<T> {
     return this.request<T>('POST', this.divisionPath(path), undefined, body ?? {});
   }
@@ -383,6 +432,79 @@ export class ExactClient implements UpstreamClient {
 
   async delete<T>(path: string): Promise<T> {
     return this.request<T>('DELETE', this.divisionPath(path));
+  }
+
+  /**
+   * The content of an attached file: GET {base}/docs/SysAttachment.aspx with the attachment's id, the division and
+   * Download=1, the address Exact gives in DocumentAttachments.Url. Built here from a validated GUID and the
+   * instance's own division, so no answer can send the token elsewhere. Same limits as any read.
+   */
+  async downloadAttachment(attachmentId: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string | null }> {
+    if (!isGuid(attachmentId)) throw new Error('Refused: attachmentId must be a GUID.');
+    if (!this.division) throw new Error('Missing or invalid EXACT_DIVISION. Set it in the MCP server environment.');
+    const limit = Math.min(Math.max(1, Math.trunc(maxBytes)), this.maxResponseBytes);
+    const url = `${this.baseUrl}${ATTACHMENT_PATH}?ID=${attachmentId.toLowerCase()}&_Division_=${this.division}&Download=1`;
+    for (let attempt = 1; ; attempt += 1) {
+      const token = await this.accessToken();
+      const init: RequestInit = { method: 'GET', headers: { 'User-Agent': USER_AGENT, [API_KEY_HEADER]: `Bearer ${token}` } };
+      const result = await this.execute('GET', url, init, true, async response => {
+        if (isRedirect(response.status)) {
+          await discardBody(response);
+          throw new UpstreamRedirectError(this.redactor.redact(redirectRefusedMessage(response, 'GET')), {
+            status: response.status,
+            requestId: requestIdFrom(response.headers),
+          });
+        }
+        if (response.status === 401 && attempt === 1 && this.now() - this.lastRenewalAt >= MIN_RENEWAL_INTERVAL_MS) {
+          await discardBody(response);
+          return { unauthorised: true as const };
+        }
+        if (!response.ok) {
+          await discardBody(response);
+          throw new ExactHttpError({
+            status: response.status,
+            url: describeUrl(url),
+            retryAfter: response.headers.get('retry-after') ?? undefined,
+            requestId: requestIdFrom(response.headers),
+            rateLimitProblem: response.status === 429 ? limitReached(response.headers) : undefined,
+          });
+        }
+        const declared = Number(response.headers.get('content-length') ?? 0);
+        if (Number.isFinite(declared) && declared > limit) {
+          await discardBody(response);
+          throw new Error(`Refused: the file is larger than ${limit} bytes. Open it in Exact Online.`);
+        }
+        const { bytes, exceeded } = await readUpTo(response, limit);
+        if (exceeded) throw new Error(`Refused: the file is larger than ${limit} bytes. Open it in Exact Online.`);
+        // The file is passed on base64-encoded, a form the result's redaction cannot see into: a file that holds a
+        // secret of this connection (as it is, URL-encoded or JSON-escaped) is withheld here, before it is encoded.
+        // Read as every text encoding a secret could be written in (8-bit, UTF-8, UTF-16 both ways round). Compressed
+        // content (a PDF stream, a zip) cannot be read here; such a file is the customer's own document in Exact.
+        const raw = Buffer.from(bytes);
+        const swapped = Buffer.from(raw.subarray(0, raw.length - (raw.length % 2)));
+        swapped.swap16();
+        const odd = Buffer.from(raw.subarray(1, 1 + ((raw.length - 1) - ((raw.length - 1) % 2))));
+        odd.swap16();
+        const texts = [
+          raw.toString('latin1'),
+          raw.toString('utf8'),
+          raw.toString('utf16le'),
+          raw.subarray(1).toString('utf16le'),
+          swapped.toString('utf16le'),
+          odd.toString('utf16le'),
+        ];
+        for (const text of texts) {
+          if (this.redactor.redact(text) !== text) throw new Error(ATTACHMENT_WITHHELD);
+        }
+        const type = response.headers.get('content-type');
+        return { file: { bytes, contentType: type && /^[\w.+-]+\/[\w.+-]+/.test(type) ? (type.split(';')[0] ?? '').trim() : null } };
+      });
+      if ('unauthorised' in result) {
+        this.dropAccessToken(token);
+        continue;
+      }
+      return result.file;
+    }
   }
 
   /** The full path in the instance's division. A path that is not one of ours (no leading slash, a dot segment) is refused. */

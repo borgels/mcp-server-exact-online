@@ -1,5 +1,5 @@
 import type { UpstreamClient } from './client.js';
-import { createdRecord, eqText, getOne, keyPath, listPage, pathOf, UnexpectedAnswerError, type CollectionName, type Json } from './resources.js';
+import { createdRecord, eqGuid, eqText, getOne, keyPath, listPage, pathOf, UnexpectedAnswerError, type CollectionName, type Json } from './resources.js';
 import { isGuid } from './values.js';
 
 /**
@@ -746,5 +746,449 @@ export async function registerPayment(
     amount: cents / 100,
     currency: currency ?? null,
     openItemStatusAfter: status,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Lines of a sales invoice, a sales order or a quotation (issue #6)
+
+/**
+ * What a line change touches: the lines' collection, the field that ties a
+ * line to its document, the document's own collection, the statuses the
+ * document must have, and the fields a line takes.
+ */
+interface LineTarget {
+  readonly what: string;
+  readonly lines: CollectionName;
+  readonly parentField: string;
+  readonly parent: CollectionName;
+  readonly parentIdName: string;
+  readonly editable: Readonly<Record<number, string>>;
+  readonly statusField?: string;
+  readonly fields: Readonly<Record<string, string>>;
+  /** Fields of a line that say it was delivered, received or invoiced, wholly or in part. */
+  readonly historyFields?: readonly string[];
+}
+
+export const LINE_TARGETS = {
+  sales_invoice: {
+    what: 'sales invoice',
+    lines: 'salesInvoiceLines',
+    parentField: 'InvoiceID',
+    parent: 'salesInvoices',
+    parentIdName: 'invoiceId',
+    editable: INVOICE_UNPROCESSED,
+    fields: INVOICE_LINE_FIELDS,
+  },
+  sales_order: {
+    what: 'sales order',
+    lines: 'salesOrderLines',
+    parentField: 'OrderID',
+    parent: 'salesOrders',
+    parentIdName: 'orderId',
+    editable: ORDER_EDITABLE,
+    fields: ORDER_LINE_FIELDS,
+    historyFields: ['QuantityDelivered', 'QuantityInvoiced'],
+  },
+  quotation: {
+    what: 'quotation',
+    lines: 'quotationLines',
+    parentField: 'QuotationID',
+    parent: 'quotations',
+    parentIdName: 'quotationId',
+    editable: QUOTATION_EDITABLE,
+    fields: QUOTATION_LINE_FIELDS,
+  },
+} as const satisfies Record<string, LineTarget>;
+
+export type LineTargetName = keyof typeof LINE_TARGETS;
+
+const nonZero = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value) && value !== 0;
+
+async function linesOfParent(client: UpstreamClient, target: LineTarget, parentId: string): Promise<Json[]> {
+  const rows: Json[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < 10; page += 1) {
+    const answer = await listPage(client, target.lines, [eqGuid(target.parentField, parentId)], { pageToken });
+    rows.push(...answer.rows);
+    if (!answer.nextPageToken) break;
+    pageToken = answer.nextPageToken;
+  }
+  return rows;
+}
+
+/**
+ * Add, change and remove lines of one document that is still open for
+ * changes, in that order. The document is read first and its status checked;
+ * every line named by update or remove must belong to it, and a line with
+ * history (delivered, received or invoiced) is refused. Each change is sent
+ * once. When one fails, what was done before it stays done and the error says
+ * so; nothing after it is sent.
+ */
+async function changeLinesOf(
+  client: UpstreamClient,
+  target: LineTarget,
+  input: {
+    parentId: string;
+    add?: Array<Record<string, unknown>>;
+    update?: Array<Record<string, unknown> & { lineId: string }>;
+    remove?: string[];
+  },
+): Promise<Json> {
+  const parent = await getOne(client, target.parent, input.parentId, target.parentIdName);
+  requireStatus(parent, target.editable, target.what, 'changed', target.statusField);
+  const lines = await linesOfParent(client, target, input.parentId);
+  const byId = new Map(lines.map(line => [String(line.ID).toLowerCase(), line]));
+  const named = [...(input.update ?? []).map(line => line.lineId), ...(input.remove ?? [])].map(id => id.toLowerCase());
+  if (new Set(named).size !== named.length) throw new Error('Refused: a line is named twice. Nothing was changed.');
+  for (const id of named) {
+    const line = byId.get(id);
+    if (!line) throw new Error(`Refused: line ${id} is not a line of this ${target.what}. Nothing was changed.`);
+    if ((target.historyFields ?? []).some(field => nonZero(line[field]))) {
+      throw new Error(`Refused: line ${id} was delivered, received or invoiced, wholly or in part. Nothing was changed.`);
+    }
+  }
+  const removing = new Set((input.remove ?? []).map(id => id.toLowerCase()));
+  if ((input.add?.length ?? 0) === 0 && removing.size > 0 && lines.every(line => removing.has(String(line.ID).toLowerCase()))) {
+    throw new Error(`Refused: a ${target.what} keeps at least one line. Nothing was changed.`);
+  }
+
+  const done: string[] = [];
+  const step = async (label: string, work: () => Promise<unknown>) => {
+    try {
+      await work();
+      done.push(label);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const earlier = done.length === 0 ? 'Nothing was changed before it.' : `Done before it: ${done.join(', ')}.`;
+      throw new Error(`${reason} The ${label} may or may not have been made. ${earlier} Nothing after it was sent.`);
+    }
+  };
+  const lineKey = (id: string) => keyPath(pathOf(target.lines), id, 'lineId');
+  for (const [index, line] of (input.add ?? []).entries()) {
+    await step(`new line ${index + 1}`, () =>
+      client.post(pathOf(target.lines), { [target.parentField]: input.parentId.toLowerCase(), ...mapped(line, target.fields) }),
+    );
+  }
+  for (const line of input.update ?? []) {
+    const { lineId, ...fields } = line;
+    await step(`change of line ${lineId.toLowerCase()}`, () => client.put(lineKey(lineId), mapped(fields, target.fields)));
+  }
+  for (const id of input.remove ?? []) {
+    await step(`removal of line ${id.toLowerCase()}`, async () => {
+      // Read right before each delete: the document must still be open for changes, and the line still on it and
+      // without history (delivered, received or invoiced). The checks above were made before the earlier changes.
+      const now = await getOne(client, target.parent, input.parentId, target.parentIdName);
+      requireStatus(now, target.editable, target.what, 'changed', target.statusField);
+      const line = await getOne(client, target.lines, id, 'lineId');
+      if (String(line[target.parentField] ?? '').toLowerCase() !== input.parentId.toLowerCase()) {
+        throw new Error(`Refused: line ${id.toLowerCase()} is not a line of this ${target.what}.`);
+      }
+      if ((target.historyFields ?? []).some(field => nonZero(line[field]))) {
+        throw new Error(`Refused: line ${id.toLowerCase()} was delivered, received or invoiced, wholly or in part.`);
+      }
+      return client.delete(lineKey(id));
+    });
+  }
+  const after = await getOne(client, target.parent, input.parentId, target.parentIdName);
+  return {
+    [target.parentIdName]: input.parentId.toLowerCase(),
+    added: input.add?.length ?? 0,
+    changed: input.update?.length ?? 0,
+    removed: input.remove?.length ?? 0,
+    status: after[target.statusField ?? 'Status'] ?? null,
+    amount: after.AmountFC ?? null,
+    currency: after.Currency ?? null,
+    lines: await linesOfParent(client, target, input.parentId),
+  };
+}
+
+export async function changeLines(
+  client: UpstreamClient,
+  targetName: LineTargetName,
+  input: { parentId: string; add?: Array<Record<string, unknown>>; update?: Array<Record<string, unknown> & { lineId: string }>; remove?: string[] },
+): Promise<Json> {
+  return changeLinesOf(client, LINE_TARGETS[targetName], input);
+}
+
+// ---------------------------------------------------------------------------
+// Purchase orders (issue #7)
+
+/** A purchase order nothing has happened to yet: open, nothing received or invoiced. */
+const PURCHASE_ORDER_OPEN = { 10: 'open' } as const;
+/** A purchase order that is open or partly received: header fields may still change. */
+const PURCHASE_ORDER_EDITABLE = { 10: 'open', 20: 'partial' } as const;
+
+const PURCHASE_ORDER_FIELDS = {
+  supplierId: 'Supplier',
+  orderDate: 'OrderDate',
+  receiptDate: 'ReceiptDate',
+  currency: 'Currency',
+  paymentCondition: 'PaymentCondition',
+  description: 'Description',
+  yourRef: 'YourRef',
+  remarks: 'Remarks',
+  warehouseId: 'Warehouse',
+  documentId: 'Document',
+} as const;
+
+const PURCHASE_ORDER_UPDATE_FIELDS = {
+  orderDate: 'OrderDate',
+  receiptDate: 'ReceiptDate',
+  paymentCondition: 'PaymentCondition',
+  description: 'Description',
+  yourRef: 'YourRef',
+  remarks: 'Remarks',
+} as const;
+
+const PURCHASE_ORDER_LINE_FIELDS = {
+  itemId: 'Item',
+  quantity: 'QuantityInPurchaseUnits',
+  description: 'Description',
+  netPrice: 'NetPrice',
+  unitPrice: 'UnitPrice',
+  discount: 'Discount',
+  vatCode: 'VATCode',
+  receiptDate: 'ReceiptDate',
+  projectId: 'Project',
+  costCenter: 'CostCenter',
+  costUnit: 'CostUnit',
+  notes: 'Notes',
+} as const;
+
+export async function createPurchaseOrder(client: UpstreamClient, input: Record<string, unknown>): Promise<Json> {
+  const body = { ...mapped(input, PURCHASE_ORDER_FIELDS), PurchaseOrderLines: linesWith(input.lines, PURCHASE_ORDER_LINE_FIELDS) };
+  return { purchaseOrder: createdRecord(await client.post(pathOf('purchaseOrders'), body), 'PurchaseOrderID') };
+}
+
+export async function updatePurchaseOrder(client: UpstreamClient, input: Record<string, unknown> & { purchaseOrderId: string }): Promise<Json> {
+  const current = await getOne(client, 'purchaseOrders', input.purchaseOrderId, 'purchaseOrderId');
+  requireStatus(current, PURCHASE_ORDER_EDITABLE, 'purchase order', 'changed', 'OrderStatus');
+  const purchaseOrder = await changeAndRead(client, 'purchaseOrders', input.purchaseOrderId, 'purchaseOrderId', mapped(input, PURCHASE_ORDER_UPDATE_FIELDS));
+  return { before: before(current, fieldsSet(input, PURCHASE_ORDER_UPDATE_FIELDS)), purchaseOrder };
+}
+
+/**
+ * Change or remove lines of a purchase order that is open (status 10); a line
+ * that was received or invoiced, wholly or in part, is refused. Exact takes
+ * no new line on its own (lines are posted with the order), so a new line
+ * goes on a new order.
+ */
+export async function changePurchaseOrderLines(
+  client: UpstreamClient,
+  input: { purchaseOrderId: string; update?: Array<Record<string, unknown> & { lineId: string }>; remove?: string[] },
+): Promise<Json> {
+  const { purchaseOrderId, ...rest } = input;
+  return changeLinesOf(
+    client,
+    {
+      what: 'purchase order',
+      lines: 'purchaseOrderLines',
+      parentField: 'PurchaseOrderID',
+      parent: 'purchaseOrders',
+      parentIdName: 'purchaseOrderId',
+      editable: PURCHASE_ORDER_OPEN,
+      statusField: 'OrderStatus',
+      fields: PURCHASE_ORDER_LINE_FIELDS,
+      historyFields: ['ReceivedQuantity', 'InvoicedQuantity'],
+    },
+    { parentId: purchaseOrderId, ...rest },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Bank and cash entries (issue #8)
+
+const BANK_LINE_FIELDS = {
+  date: 'Date',
+  glAccountId: 'GLAccount',
+  amount: 'AmountFC',
+  accountId: 'Account',
+  description: 'Description',
+  ourRef: 'OurRef',
+  vatCode: 'VATCode',
+  projectId: 'Project',
+  costCenter: 'CostCenter',
+  costUnit: 'CostUnit',
+  documentId: 'Document',
+  notes: 'Notes',
+} as const;
+
+/**
+ * Book a bank or cash statement (BankEntries or CashEntries, after Exact's
+ * reference): the journal decides which, read right before. When an opening
+ * and a closing balance are given, the opening balance plus the lines must
+ * make the closing balance, to the cent. No bank account number is taken or
+ * sent; the lines name general ledger accounts and relations only. It books
+ * what happened on the account and moves no money. Sent once.
+ */
+export async function createBankEntry(
+  client: UpstreamClient,
+  input: {
+    journalCode: string;
+    openingBalance?: number;
+    closingBalance?: number;
+    currency?: string;
+    financialYear?: number;
+    financialPeriod?: number;
+    lines: Array<Record<string, unknown> & { amount: number }>;
+  },
+): Promise<Json> {
+  if ((input.openingBalance === undefined) !== (input.closingBalance === undefined)) {
+    throw new Error('Refused: give both openingBalance and closingBalance, or neither. Nothing was sent.');
+  }
+  if (input.openingBalance !== undefined && input.closingBalance !== undefined) {
+    const sum = input.lines.reduce((total, line) => total + Math.round(line.amount * 100), 0);
+    if (Math.round(input.openingBalance * 100) + sum !== Math.round(input.closingBalance * 100)) {
+      throw new Error('Refused: the opening balance plus the lines does not make the closing balance. Nothing was sent.');
+    }
+  }
+  const { rows } = await listPage(client, 'journals', [eqText('Code', input.journalCode)]);
+  const journal = rows.find(row => row.Code === input.journalCode);
+  const type = journal && typeof journal.Type === 'number' ? journal.Type : undefined;
+  const target = type === undefined ? undefined : PAYMENT_JOURNALS[type];
+  if (!target) throw new Error('Refused: the journal is not a bank or cash journal of this administration (list_journals, type 10 or 12). Nothing was sent.');
+  const body = {
+    JournalCode: input.journalCode,
+    ...compact({
+      Currency: input.currency,
+      FinancialYear: input.financialYear,
+      FinancialPeriod: input.financialPeriod,
+      OpeningBalanceFC: input.openingBalance,
+      ClosingBalanceFC: input.closingBalance,
+    }),
+    [target.lines]: input.lines.map(line => mapped(line, BANK_LINE_FIELDS)),
+  };
+  const entry = createdRecord(await client.post(target.path, body), 'EntryID');
+  return { kind: type === 12 ? 'bank' : 'cash', entry };
+}
+
+// ---------------------------------------------------------------------------
+// Sales item prices (issue #11)
+
+const PRICE_FIELDS = {
+  itemId: 'Item',
+  accountId: 'Account',
+  projectId: 'Project',
+  currency: 'Currency',
+  price: 'Price',
+  quantity: 'Quantity',
+  unit: 'Unit',
+  startDate: 'StartDate',
+  endDate: 'EndDate',
+} as const;
+
+const PRICE_UPDATE_FIELDS = { price: 'Price', quantity: 'Quantity', startDate: 'StartDate', endDate: 'EndDate' } as const;
+
+export async function createSalesItemPrice(client: UpstreamClient, input: Record<string, unknown>): Promise<Json> {
+  return { salesItemPrice: createdRecord(await client.post(pathOf('salesItemPrices'), mapped(input, PRICE_FIELDS)), 'ID') };
+}
+
+export async function updateSalesItemPrice(client: UpstreamClient, input: Record<string, unknown> & { priceId: string }): Promise<Json> {
+  const current = await getOne(client, 'salesItemPrices', input.priceId, 'priceId');
+  const salesItemPrice = await changeAndRead(client, 'salesItemPrices', input.priceId, 'priceId', mapped(input, PRICE_UPDATE_FIELDS));
+  return { before: before(current, fieldsSet(input, PRICE_UPDATE_FIELDS)), salesItemPrice };
+}
+
+// ---------------------------------------------------------------------------
+// Variable payroll entries (issue #11)
+
+/**
+ * The kinds of variable payroll entry the tools write (Type in Exact's
+ * VariableMutations): days and hours worked, ill and on leave. Type 7, a
+ * payroll component such as a bonus or an allowance, sets an amount paid to a
+ * person and is never written or changed here.
+ */
+export const VARIABLE_MUTATION_TYPES = {
+  days_worked: 1,
+  hours_worked: 2,
+  days_ill: 3,
+  hours_ill: 4,
+  days_leave: 5,
+  hours_leave: 6,
+  days_care_leave: 8,
+  hours_care_leave: 9,
+  days_extended_partner_leave: 10,
+  hours_extended_partner_leave: 11,
+  days_unpaid_leave: 12,
+  hours_unpaid_leave: 13,
+  days_paid_parental_leave: 14,
+  hours_paid_parental_leave: 15,
+  average_days_worked: 16,
+  average_hours_worked: 17,
+  days_unpaid_parental_leave: 18,
+  hours_unpaid_parental_leave: 19,
+  days_maternity_leave: 20,
+  hours_maternity_leave: 21,
+} as const;
+
+export type VariableMutationType = keyof typeof VARIABLE_MUTATION_TYPES;
+
+const WRITABLE_MUTATION_TYPES: ReadonlySet<number> = new Set(Object.values(VARIABLE_MUTATION_TYPES));
+
+/** The employee's number (EmployeeHID) from the employee record in this administration: never from the input. */
+async function employeeNumber(client: UpstreamClient, employeeId: string): Promise<number> {
+  const employee = await getOne(client, 'employees', employeeId, 'employeeId');
+  const hid = employee.EmployeeHID ?? employee.HID;
+  if (typeof hid !== 'number' || !Number.isSafeInteger(hid)) throw new UnexpectedAnswerError();
+  return hid;
+}
+
+export async function createVariableMutation(
+  client: UpstreamClient,
+  input: { employeeId: string; payrollYear: number; payrollPeriod: number; type: VariableMutationType; value: number; description?: string; notes?: string },
+): Promise<Json> {
+  const body = {
+    EmployeeID: input.employeeId.toLowerCase(),
+    EmployeeHID: await employeeNumber(client, input.employeeId),
+    PayrollYear: input.payrollYear,
+    PayrollPeriod: input.payrollPeriod,
+    Type: VARIABLE_MUTATION_TYPES[input.type],
+    Value: input.value,
+    ...compact({ Description: input.description, Notes: input.notes }),
+  };
+  return { variableMutation: createdRecord(await client.post(pathOf('variableMutations'), body), 'ID') };
+}
+
+export async function updateVariableMutation(
+  client: UpstreamClient,
+  input: { mutationId: string; value?: number; description?: string; notes?: string },
+): Promise<Json> {
+  const current = await getOne(client, 'variableMutations', input.mutationId, 'mutationId');
+  if (typeof current.Type !== 'number' || !WRITABLE_MUTATION_TYPES.has(current.Type)) {
+    throw new Error('Refused: only entries of days or hours worked, ill or on leave are changed here, never a payroll component. Nothing was changed.');
+  }
+  const map = { value: 'Value', description: 'Description', notes: 'Notes' } as const;
+  const variableMutation = await changeAndRead(client, 'variableMutations', input.mutationId, 'mutationId', mapped(input, map));
+  return { before: before(current, fieldsSet(input, map)), variableMutation };
+}
+
+// ---------------------------------------------------------------------------
+// The content of an attached file (issue #11)
+
+/** The largest file the tool fetches; a larger one is refused before it is fetched. */
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+/**
+ * The content of one file attached to a document in this administration, as
+ * base64: the attachment record is read first (it must exist in this
+ * division, and its size must be within the limit), then the file is fetched
+ * from Exact's own download address for that attachment, which the client
+ * builds itself. Nothing is kept.
+ */
+export async function getAttachmentFile(client: UpstreamClient, input: { attachmentId: string }): Promise<Json> {
+  const attachment = await getOne(client, 'documentAttachments', input.attachmentId, 'attachmentId');
+  const declared = typeof attachment.FileSize === 'number' ? attachment.FileSize : undefined;
+  if (declared !== undefined && declared > MAX_ATTACHMENT_BYTES) {
+    throw new Error(`Refused: the file is larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Open it in Exact Online. Nothing was fetched.`);
+  }
+  const file = await client.downloadAttachment(input.attachmentId, MAX_ATTACHMENT_BYTES);
+  return {
+    attachmentId: input.attachmentId.toLowerCase(),
+    documentId: isGuid(attachment.Document) ? attachment.Document.toLowerCase() : null,
+    fileName: typeof attachment.FileName === 'string' ? attachment.FileName : null,
+    contentType: file.contentType,
+    size: file.bytes.byteLength,
+    contentBase64: Buffer.from(file.bytes).toString('base64'),
   };
 }

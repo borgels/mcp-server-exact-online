@@ -36,7 +36,20 @@ import {
   ACCOUNT_STATUS,
   acceptQuotation,
   attachFile,
+  changeLines,
+  changePurchaseOrderLines,
   createAccount,
+  createBankEntry,
+  createPurchaseOrder,
+  createSalesItemPrice,
+  createVariableMutation,
+  getAttachmentFile,
+  MAX_ATTACHMENT_BYTES,
+  updatePurchaseOrder,
+  updateSalesItemPrice,
+  updateVariableMutation,
+  VARIABLE_MUTATION_TYPES,
+  type VariableMutationType,
   createContact,
   createDocument,
   createGeneralJournalEntry,
@@ -75,6 +88,22 @@ import {
   validatePolicyConfig,
 } from '../exact/policy.js';
 import { agingReport, reportingBalanceReport } from '../exact/reports.js';
+import {
+  agedPayablesShape,
+  agedReceivablesShape,
+  balanceSheetShape,
+  customerOverview,
+  customerOverviewShape,
+  cashPosition,
+  cashPositionShape,
+  debtorFollowUp,
+  debtorFollowUpShape,
+  financialOverview,
+  financialOverviewShape,
+  profitAndLossShape,
+  projectOverview,
+  projectOverviewShape,
+} from '../exact/overviews.js';
 import { daysBetween, GUID_PATTERN, isGuid, isIsoDate } from '../exact/values.js';
 
 type ToolAnnotations = typeof READ_TOOL_ANNOTATIONS | typeof WRITE_TOOL_ANNOTATIONS | typeof DELETE_TOOL_ANNOTATIONS;
@@ -120,7 +149,11 @@ export type ExactChangeRecord =
   | 'time_transaction'
   | 'document'
   | 'attachment'
-  | 'payment';
+  | 'payment'
+  | 'purchase_order'
+  | 'bank_entry'
+  | 'sales_item_price'
+  | 'variable_mutation';
 
 /**
  * The type a logged value must have; anything else is left out of the values.
@@ -170,6 +203,14 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   inputShape: S;
   /** Strict object built from inputShape: unknown arguments are rejected. */
   inputSchema: z.ZodObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), when it has one: the handler maps Exact's answer into
+   * exactly this shape (src/exact/overviews.ts has the conventions). The MCP server lists it and returns the data as
+   * structuredContent; an answer that does not fit is never refused, it goes on as text only.
+   */
+  outputShape?: z.ZodRawShape;
+  /** Strict object built from outputShape. */
+  outputSchema?: z.ZodObject;
   annotations: ToolAnnotations;
   /** Whether the result carries upstream content (vs. server metadata). */
   returnsUpstreamContent: boolean;
@@ -192,7 +233,7 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   handler: (client: UpstreamClient, input: z.infer<z.ZodObject<S>>) => Promise<unknown>;
 }
 
-function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>, 'inputSchema'>): ToolDefinition {
+function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>, 'inputSchema' | 'outputSchema'>): ToolDefinition {
   const description = definition.returnsUpstreamContent
     ? `${definition.description} ${UNTRUSTED_CONTENT_NOTE}`
     : definition.description;
@@ -200,6 +241,7 @@ function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>,
     ...definition,
     description,
     inputSchema: z.strictObject(definition.inputShape),
+    ...(definition.outputShape ? { outputSchema: z.strictObject(definition.outputShape) } : {}),
   } as unknown as ToolDefinition;
 }
 
@@ -260,6 +302,42 @@ const quotationLine = orderLine
 const invoiceLines = z.array(invoiceLine).min(1).max(200);
 const orderLines = z.array(orderLine).min(1).max(200);
 const quotationLines = z.array(quotationLine).min(1).max(200);
+
+const purchaseOrderLine = z.strictObject({
+  itemId: guid('The item (list_items).'),
+  quantity: z.number().finite().min(-1_000_000).max(1_000_000).describe('Quantity in purchase units.'),
+  description: text(255).optional().describe('Line text (default the item’s).'),
+  netPrice: money.optional().describe('Net price per unit (default the supplier’s price).'),
+  unitPrice: money.optional().describe('Price per unit before discount.'),
+  discount: z.number().min(0).max(1).optional().describe('Discount as a fraction: 0.1 is 10%.'),
+  vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes).'),
+  receiptDate: dateSchema.optional().describe('Expected receipt date, YYYY-MM-DD.'),
+  projectId: guid('Project.').optional(),
+  costCenter: code(10, '100').optional().describe('Cost center code.'),
+  costUnit: code(10, '100').optional().describe('Cost unit code.'),
+  notes: text(4000).optional().describe('Notes on the line.'),
+});
+
+const bankLine = z.strictObject({
+  date: dateSchema.describe('Date of the transaction, YYYY-MM-DD.'),
+  glAccountId: guid('The general ledger account (list_gl_accounts): the receivables or payables account for a payment by or to a relation.'),
+  amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount: positive is money in, negative money out.'),
+  accountId: guid('The relation (customer or supplier) the line concerns (list_accounts).').optional(),
+  description: text(255).optional().describe('Line text.'),
+  ourRef: z.number().int().min(1).max(999_999_999).optional().describe('Our invoice number the payment is for, so Exact can match it.'),
+  vatCode: code(10, '2').optional().describe('VAT code, for a cost booked directly from the bank (e.g. bank costs).'),
+  projectId: guid('Project.').optional(),
+  costCenter: code(10, '100').optional().describe('Cost center code.'),
+  costUnit: code(10, '100').optional().describe('Cost unit code.'),
+  documentId: guid('A document in Exact to link (create_document).').optional(),
+  notes: text(4000).optional().describe('Notes.'),
+});
+
+/** A line change names at least one line to add, change or remove. */
+const someLineChange = (input: Record<string, unknown>) =>
+  ['add', 'update', 'remove'].some(key => Array.isArray(input[key]) && (input[key] as unknown[]).length > 0)
+    ? undefined
+    : 'Give at least one line to add, update or remove.';
 
 const entryLine = z.strictObject({
   glAccountId: guid('The general ledger account (list_gl_accounts).'),
@@ -765,7 +843,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'exact_create_sales_entry',
     title: 'Book sales entry (Exact Online)',
-    description: `Book a sales invoice or credit note directly in a sales journal (no invoice document is made or sent). Lines carry the revenue account, amount and VAT code. ${WRITE_NOTE}`,
+    description: `Book a sales invoice or credit note directly in a sales journal (no invoice document is made or sent): for an invoice made outside Exact. To make and send an invoice from Exact, use create_sales_invoice and process_sales_invoice. Lines carry the revenue account, amount and VAT code. ${WRITE_NOTE}`,
     inputShape: { customerId: guid('The customer (list_accounts).'), yourRef: text(30).optional().describe('Your reference.'), ...entryHeader },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1051,8 +1129,8 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   }),
   listTool({
     name: 'exact_list_payments',
-    title: 'List payables (Exact Online)',
-    description: 'Open and settled amounts owed to suppliers, invoice by invoice: supplier, invoice number and date, due date, amount, status (20 open, 30 selected for payment, 40 processed, 50 matched). Read only: nothing here pays anyone. Bank details are never shown.',
+    title: 'List payables: what the company owes suppliers (Exact Online)',
+    description: 'Payables, not payments: open and settled amounts owed to suppliers, invoice by invoice: supplier, invoice number and date, due date, amount, status (20 open, 30 selected for payment, 40 processed, 50 matched). Read only: nothing here pays anyone. Bank details are never shown.',
     collection: 'payments',
     path: '/cashflow/Payments',
     resultKey: 'payments',
@@ -1098,6 +1176,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     description:
       'What each customer owes, by Exact’s four age groups (e.g. up to 30, 60, 90 days and older), in a fixed form: the names of the age groups, per customer id, code, name, currency, total and the four amounts, and totals per currency. complete is false when there are more customers than one answer reads.',
     inputShape: { accountId: guid('Only this customer.').optional() },
+    outputShape: agedReceivablesShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched aged receivables.',
@@ -1110,6 +1189,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     description:
       'What the company owes each supplier, by Exact’s four age groups, in a fixed form: the names of the age groups, per supplier id, code, name, currency, total and the four amounts, and totals per currency. complete is false when there are more suppliers than one answer reads.',
     inputShape: { accountId: guid('Only this supplier.').optional() },
+    outputShape: agedPayablesShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched aged payables.',
@@ -1123,13 +1203,14 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   listTool({
     name: 'exact_list_transaction_lines',
     title: 'List transaction lines (Exact Online)',
-    description: 'Booked lines of all journals (the general ledger): date, entry number, journal, account, relation, description, amount and VAT. Filter by general ledger account, relation, financial year and period, or date.',
+    description: 'Booked lines of all journals (the general ledger): date, entry number, journal, account, relation, project, description, amount, VAT code and VAT amount. Filter by general ledger account, relation, project, financial year and period, or date.',
     collection: 'transactionLines',
     path: '/financialtransaction/TransactionLines',
     resultKey: 'transactionLines',
     shape: {
       glAccountId: guid('Only this general ledger account.').optional(),
       accountId: guid('Only this relation.').optional(),
+      projectId: guid('Only lines on this project (its costs and revenue).').optional(),
       financialYear: year.optional().describe('Financial year.'),
       financialPeriod: period.optional().describe('Financial period (with financialYear).'),
       ...dateRange('date'),
@@ -1137,6 +1218,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     conditions: input => [
       eqGuid('GLAccount', input.glAccountId as string | undefined),
       eqGuid('Account', input.accountId as string | undefined),
+      eqGuid('Project', input.projectId as string | undefined),
       eqNumber('FinancialYear', input.financialYear as number | undefined),
       eqNumber('FinancialPeriod', input.financialPeriod as number | undefined),
       dateFrom('Date', input.from as string | undefined),
@@ -1506,6 +1588,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       fromPeriod: z.number().int().min(0).max(99).optional().describe('First period (0 the opening balances; default all).'),
       toPeriod: period.optional().describe('Last period (default all).'),
     },
+    outputShape: balanceSheetShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched the balance sheet.',
@@ -1523,6 +1606,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       fromPeriod: period.optional().describe('First period (default all).'),
       toPeriod: period.optional().describe('Last period (default all).'),
     },
+    outputShape: profitAndLossShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched profit and loss.',
@@ -1556,6 +1640,501 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     resultKey: 'employments',
     shape: { employeeId: guid('Only this employee.').optional() },
     conditions: input => [eqGuid('Employee', input.employeeId as string | undefined)],
+  }),
+  // -------------------------------------------------------------------------
+  // Lines of sales invoices, sales orders and quotations (issue #6)
+
+  defineTool({
+    name: 'exact_change_sales_invoice_lines',
+    title: 'Change sales invoice lines (Exact Online)',
+    description: `Add, change and remove lines of a sales invoice that is not processed (status 10 draft or 20 open), in that order; the invoice is read and its status checked first, and every line named must be on it. A processed invoice is refused. The answer gives the invoice's status, amount and lines afterwards. Each change is sent once; if one fails, the error says what was done before it. ${WRITE_NOTE}`,
+    inputShape: {
+      invoiceId: guid('The sales invoice.'),
+      add: z.array(invoiceLine).min(1).max(100).optional().describe('New lines.'),
+      update: z.array(invoiceLine.partial().extend({ lineId: guid('The line (ID from get_sales_invoice).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed sales invoice lines.',
+    upstream: [
+      READ(key('/salesinvoice/SalesInvoices', 'invoiceId')),
+      READ('/salesinvoice/SalesInvoiceLines'),
+      WRITE('POST', '/salesinvoice/SalesInvoiceLines'),
+      WRITE('PUT', key('/salesinvoice/SalesInvoiceLines', 'lineId')),
+      READ(key('/salesinvoice/SalesInvoiceLines', 'lineId')),
+      WRITE('DELETE', key('/salesinvoice/SalesInvoiceLines', 'lineId')),
+    ],
+    change: change('update', 'sales_invoice', { invoiceId: 'guid', add: 'count', update: 'count', remove: 'count' }),
+    check: someLineChange,
+    handler: async (client, input) => {
+      const { invoiceId, ...rest } = input as Record<string, unknown> & { invoiceId: string };
+      return changeLines(client, 'sales_invoice', { parentId: invoiceId, ...(rest as object) });
+    },
+  }),
+  defineTool({
+    name: 'exact_change_sales_order_lines',
+    title: 'Change sales order lines (Exact Online)',
+    description: `Add, change and remove lines of a sales order that is open or partly delivered (status 12 or 20), in that order. A line that was delivered or invoiced, wholly or in part, is refused, and so is a complete or cancelled order. The answer gives the order's status, amount and lines afterwards. Each change is sent once; if one fails, the error says what was done before it. ${WRITE_NOTE}`,
+    inputShape: {
+      orderId: guid('The sales order.'),
+      add: z.array(orderLine).min(1).max(100).optional().describe('New lines.'),
+      update: z.array(orderLine.partial().extend({ lineId: guid('The line (ID from get_sales_order).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed sales order lines.',
+    upstream: [
+      READ(key('/salesorder/SalesOrders', 'orderId')),
+      READ('/salesorder/SalesOrderLines'),
+      WRITE('POST', '/salesorder/SalesOrderLines'),
+      WRITE('PUT', key('/salesorder/SalesOrderLines', 'lineId')),
+      READ(key('/salesorder/SalesOrderLines', 'lineId')),
+      WRITE('DELETE', key('/salesorder/SalesOrderLines', 'lineId')),
+    ],
+    change: change('update', 'sales_order', { orderId: 'guid', add: 'count', update: 'count', remove: 'count' }),
+    check: someLineChange,
+    handler: async (client, input) => {
+      const { orderId, ...rest } = input as Record<string, unknown> & { orderId: string };
+      return changeLines(client, 'sales_order', { parentId: orderId, ...(rest as object) });
+    },
+  }),
+  defineTool({
+    name: 'exact_change_quotation_lines',
+    title: 'Change quotation lines (Exact Online)',
+    description: `Add, change and remove lines of a quotation that is a draft or open (status 20 or 25), in that order; one that is printed, sent or decided is refused. The answer gives the quotation's status, amount and lines afterwards. Each change is sent once; if one fails, the error says what was done before it. ${WRITE_NOTE}`,
+    inputShape: {
+      quotationId: guid('The quotation.'),
+      add: z.array(quotationLine).min(1).max(100).optional().describe('New lines.'),
+      update: z.array(quotationLine.partial().extend({ lineId: guid('The line (ID from get_quotation).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed quotation lines.',
+    upstream: [
+      READ(key('/crm/Quotations', 'quotationId')),
+      READ('/crm/QuotationLines'),
+      WRITE('POST', '/crm/QuotationLines'),
+      WRITE('PUT', key('/crm/QuotationLines', 'lineId')),
+      READ(key('/crm/QuotationLines', 'lineId')),
+      WRITE('DELETE', key('/crm/QuotationLines', 'lineId')),
+    ],
+    change: change('update', 'quotation', { quotationId: 'guid', add: 'count', update: 'count', remove: 'count' }),
+    check: someLineChange,
+    handler: async (client, input) => {
+      const { quotationId, ...rest } = input as Record<string, unknown> & { quotationId: string };
+      return changeLines(client, 'quotation', { parentId: quotationId, ...(rest as object) });
+    },
+  }),
+
+  // -------------------------------------------------------------------------
+  // Purchase invoices and purchase orders (issue #7)
+
+  listTool({
+    name: 'exact_list_purchase_invoices',
+    title: 'List purchase invoices (Exact Online)',
+    description: 'Purchase invoices in the purchase module (often made from a purchase order), without lines: entry number, type (8033 invoice, 8034 credit note, 8030/8031 direct), status (10 draft, 20 open, 50 processed), supplier, dates, currency and amounts. Booked purchase invoices from the purchase journal are in list_purchase_entries. Filter by supplier, status or invoice date.',
+    collection: 'purchaseInvoices',
+    path: '/purchase/PurchaseInvoices',
+    resultKey: 'purchaseInvoices',
+    shape: {
+      supplierId: guid('Only this supplier.').optional(),
+      status: z.literal([10, 20, 50]).optional().describe('10 draft, 20 open, 50 processed.'),
+      ...dateRange('invoice date'),
+    },
+    conditions: input => [
+      eqGuid('Supplier', input.supplierId as string | undefined),
+      eqNumber('Status', input.status as number | undefined),
+      dateFrom('InvoiceDate', input.from as string | undefined),
+      dateTo('InvoiceDate', input.to as string | undefined),
+    ],
+    check: input => periodCheck(input),
+  }),
+  getTool({
+    name: 'exact_get_purchase_invoice',
+    title: 'Get purchase invoice (Exact Online)',
+    description: 'One purchase invoice from the purchase module with its lines (item or purchase order line, quantity, price, VAT).',
+    collection: 'purchaseInvoices',
+    path: '/purchase/PurchaseInvoices',
+    idName: 'purchaseInvoiceId',
+    resultKey: 'purchaseInvoice',
+    lines: { collection: 'purchaseInvoiceLines', path: '/purchase/PurchaseInvoiceLines', parentField: 'InvoiceID' },
+  }),
+  defineTool({
+    name: 'exact_create_purchase_order',
+    title: 'Create purchase order (Exact Online)',
+    description: `Create a purchase order to a supplier with item lines. Nothing is sent to the supplier and nothing is paid. ${WRITE_NOTE}`,
+    inputShape: {
+      supplierId: guid('The supplier (list_accounts kind supplier).'),
+      orderDate: dateSchema.optional().describe('Order date, YYYY-MM-DD (default today).'),
+      receiptDate: dateSchema.optional().describe('Expected receipt date, YYYY-MM-DD.'),
+      currency: currency.optional(),
+      paymentCondition: code(2, '30').optional().describe('Payment condition (list_payment_conditions).'),
+      description: text(255).optional().describe('Description.'),
+      yourRef: text(30).optional().describe('Reference.'),
+      remarks: text(4000).optional().describe('Remarks.'),
+      warehouseId: guid('Warehouse the goods go to.').optional(),
+      lines: z.array(purchaseOrderLine).min(1).max(200),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Created purchase order.',
+    upstream: [WRITE('POST', '/purchaseorder/PurchaseOrders')],
+    change: change('create', 'purchase_order', { supplierId: 'guid', orderDate: 'date', lines: 'count' }),
+    check: input => periodCheck(input, 'orderDate', 'receiptDate'),
+    handler: async (client, input) => createPurchaseOrder(client, input),
+  }),
+  defineTool({
+    name: 'exact_update_purchase_order',
+    title: 'Update purchase order (Exact Online)',
+    description: `Change header fields of a purchase order that is open or partly received (order status 10 or 20); refused once it is complete or cancelled. The supplier cannot be changed. The answer holds the old values under before. ${WRITE_NOTE}`,
+    inputShape: {
+      purchaseOrderId: guid('The purchase order.'),
+      orderDate: dateSchema.optional().describe('Order date, YYYY-MM-DD.'),
+      receiptDate: dateSchema.optional().describe('Expected receipt date, YYYY-MM-DD.'),
+      paymentCondition: code(2, '30').optional().describe('Payment condition.'),
+      description: text(255).optional().describe('Description.'),
+      yourRef: text(30).optional().describe('Reference.'),
+      remarks: text(4000).optional().describe('Remarks.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Updated purchase order.',
+    upstream: [READ(key('/purchaseorder/PurchaseOrders', 'purchaseOrderId')), WRITE('PUT', key('/purchaseorder/PurchaseOrders', 'purchaseOrderId'))],
+    change: change('update', 'purchase_order', { purchaseOrderId: 'guid', fields: 'fields' }),
+    check: someChange('purchaseOrderId'),
+    handler: async (client, input) => updatePurchaseOrder(client, input),
+  }),
+  defineTool({
+    name: 'exact_change_purchase_order_lines',
+    title: 'Change purchase order lines (Exact Online)',
+    description: `Change or remove lines of a purchase order that is open (order status 10); a line that was received or invoiced, wholly or in part, is refused, and an order keeps at least one line. Exact takes no new line on an existing order: make a new order for it. Each change is sent once; if one fails, the error says what was done before it. ${WRITE_NOTE}`,
+    inputShape: {
+      purchaseOrderId: guid('The purchase order.'),
+      update: z.array(purchaseOrderLine.partial().extend({ lineId: guid('The line (ID from get_purchase_order).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed purchase order lines.',
+    upstream: [
+      READ(key('/purchaseorder/PurchaseOrders', 'purchaseOrderId')),
+      READ('/purchaseorder/PurchaseOrderLines'),
+      WRITE('PUT', key('/purchaseorder/PurchaseOrderLines', 'lineId')),
+      READ(key('/purchaseorder/PurchaseOrderLines', 'lineId')),
+      WRITE('DELETE', key('/purchaseorder/PurchaseOrderLines', 'lineId')),
+    ],
+    change: change('update', 'purchase_order', { purchaseOrderId: 'guid', update: 'count', remove: 'count' }),
+    check: someLineChange,
+    handler: async (client, input) => changePurchaseOrderLines(client, input as never),
+  }),
+
+  // -------------------------------------------------------------------------
+  // Bank and cash entries (issue #8)
+
+  getTool({
+    name: 'exact_get_bank_entry',
+    title: 'Get bank entry (Exact Online)',
+    description: 'One booked bank statement entry with its lines (date, account, relation, amount, our reference). Bank account numbers are never shown.',
+    collection: 'bankEntries',
+    path: '/financialtransaction/BankEntries',
+    idName: 'entryId',
+    resultKey: 'bankEntry',
+    lines: { collection: 'bankEntryLines', path: '/financialtransaction/BankEntryLines', parentField: 'EntryID' },
+  }),
+  listTool({
+    name: 'exact_list_cash_entries',
+    title: 'List cash entries (Exact Online)',
+    description: 'Cash (petty cash) statements booked in cash journals: entry number, journal, year, period, opening and closing balance, status.',
+    collection: 'cashEntries',
+    path: '/financialtransaction/CashEntries',
+    resultKey: 'cashEntries',
+    shape: {
+      financialYear: year.optional().describe('Financial year.'),
+      financialPeriod: period.optional().describe('Financial period (with financialYear).'),
+      journalCode: code(10, '10').optional().describe('Cash journal code.'),
+    },
+    conditions: input => [
+      eqNumber('FinancialYear', input.financialYear as number | undefined),
+      eqNumber('FinancialPeriod', input.financialPeriod as number | undefined),
+      eqText('JournalCode', input.journalCode as string | undefined),
+    ],
+    check: yearWithPeriod,
+  }),
+  getTool({
+    name: 'exact_get_cash_entry',
+    title: 'Get cash entry (Exact Online)',
+    description: 'One booked cash entry with its lines.',
+    collection: 'cashEntries',
+    path: '/financialtransaction/CashEntries',
+    idName: 'entryId',
+    resultKey: 'cashEntry',
+    lines: { collection: 'cashEntryLines', path: '/financialtransaction/CashEntryLines', parentField: 'EntryID' },
+  }),
+  defineTool({
+    name: 'exact_create_bank_entry',
+    title: 'Book bank or cash entry (Exact Online)',
+    description: `Book a bank or cash statement: lines on general ledger accounts, optionally on a relation (a customer's payment, a supplier paid, bank costs, a card purchase). The journal decides whether it is a bank or cash entry (list_journals, type 12 or 10). Positive amounts are money in, negative money out. With openingBalance and closingBalance, the opening balance plus the lines must make the closing balance. It books what happened on the account and moves no money: no bank account number is taken or sent. To mark one open invoice as paid, register_payment is simpler. Sent once: check list_bank_entries before repeating. ${WRITE_NOTE}`,
+    inputShape: {
+      journalCode: code(10, '20').describe('The bank or cash journal (list_journals, type 12 or 10).'),
+      openingBalance: money.optional().describe('Opening balance of the statement (with closingBalance).'),
+      closingBalance: money.optional().describe('Closing balance of the statement (with openingBalance).'),
+      currency: currency.optional(),
+      financialYear: year.optional().describe('Financial year (default from the dates).'),
+      financialPeriod: period.optional().describe('Financial period (default from the dates).'),
+      lines: z.array(bankLine).min(1).max(200),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Booked bank or cash entry.',
+    upstream: [READ('/financial/Journals'), WRITE('POST', '/financialtransaction/BankEntries'), WRITE('POST', '/financialtransaction/CashEntries')],
+    change: change('book', 'bank_entry', { journalCode: 'code', financialYear: 'number', financialPeriod: 'number', lines: 'count' }),
+    check: input =>
+      (input.openingBalance === undefined) !== (input.closingBalance === undefined) ? 'Give both openingBalance and closingBalance, or neither.' : undefined,
+    handler: async (client, input) => createBankEntry(client, input as never),
+  }),
+
+  // -------------------------------------------------------------------------
+  // Files, prices, subscriptions and payroll entries (issue #11)
+
+  defineTool({
+    name: 'exact_get_attachment_file',
+    title: 'Get attached file (Exact Online)',
+    description: `The content of one file attached to a document (the attachment id from get_document), base64-encoded, with its name and type: a scanned invoice, a receipt, a contract. At most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB; a larger file is refused before it is fetched. Nothing is kept.`,
+    inputShape: { attachmentId: guid('The attachment (ID in the lines of get_document).') },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched attached file.',
+    upstream: [READ(key('/documents/DocumentAttachments', 'attachmentId')), { access: 'read', method: 'GET', path: '/docs/SysAttachment.aspx' }],
+    handler: async (client, input) => getAttachmentFile(client, input as { attachmentId: string }),
+  }),
+  listTool({
+    name: 'exact_list_sales_item_prices',
+    title: 'List sales prices (Exact Online)',
+    description: 'Sales prices of items: the price per item, currency, unit and minimum quantity, valid from and until, and price agreements with one customer or project. Filter by item or customer.',
+    collection: 'salesItemPrices',
+    path: '/logistics/SalesItemPrices',
+    resultKey: 'salesItemPrices',
+    shape: {
+      itemId: guid('Only this item.').optional(),
+      accountId: guid('Only price agreements with this customer.').optional(),
+    },
+    conditions: input => [eqGuid('Item', input.itemId as string | undefined), eqGuid('Account', input.accountId as string | undefined)],
+  }),
+  defineTool({
+    name: 'exact_create_sales_item_price',
+    title: 'Create sales price (Exact Online)',
+    description: `Create a sales price for an item: a general price, or a price agreement with one customer or project. ${WRITE_NOTE}`,
+    inputShape: {
+      itemId: guid('The item (list_items).'),
+      price: money.describe('Price per unit, excluding VAT.'),
+      currency: currency.optional(),
+      accountId: guid('A customer, for a price agreement with that customer.').optional(),
+      projectId: guid('A project, for a price on that project.').optional(),
+      quantity: z.number().finite().min(0).max(1_000_000).optional().describe('Minimum quantity the price applies from.'),
+      unit: code(8, 'pc').optional().describe('Unit code (default the item’s).'),
+      startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.'),
+      endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Created sales price.',
+    upstream: [WRITE('POST', '/logistics/SalesItemPrices')],
+    change: change('create', 'sales_item_price', { itemId: 'guid', accountId: 'guid', projectId: 'guid', startDate: 'date' }),
+    check: input => periodCheck(input, 'startDate', 'endDate'),
+    handler: async (client, input) => createSalesItemPrice(client, input),
+  }),
+  defineTool({
+    name: 'exact_update_sales_item_price',
+    title: 'Update sales price (Exact Online)',
+    description: `Change the price, minimum quantity or validity of a sales price; the answer holds the old values under before. The item and customer stay as they are. ${WRITE_NOTE}`,
+    inputShape: {
+      priceId: guid('The sales price (list_sales_item_prices).'),
+      price: money.optional().describe('Price per unit, excluding VAT.'),
+      quantity: z.number().finite().min(0).max(1_000_000).optional().describe('Minimum quantity.'),
+      startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.'),
+      endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Updated sales price.',
+    upstream: [READ(key('/logistics/SalesItemPrices', 'priceId')), WRITE('PUT', key('/logistics/SalesItemPrices', 'priceId'))],
+    change: change('update', 'sales_item_price', { priceId: 'guid', fields: 'fields' }),
+    check: all(someChange('priceId'), input => periodCheck(input, 'startDate', 'endDate')),
+    handler: async (client, input) => updateSalesItemPrice(client, input),
+  }),
+  listTool({
+    name: 'exact_list_subscriptions',
+    title: 'List subscriptions (Exact Online)',
+    description: 'Subscriptions (recurring invoicing): number, description, type, customer and invoice-to relation, start, end and cancellation date, invoiced up to, currency. Filter by customer. Read only.',
+    collection: 'subscriptions',
+    path: '/subscription/Subscriptions',
+    resultKey: 'subscriptions',
+    shape: { customerId: guid('Only this customer.').optional() },
+    conditions: input => [eqGuid('OrderedBy', input.customerId as string | undefined)],
+  }),
+  getTool({
+    name: 'exact_get_subscription',
+    title: 'Get subscription (Exact Online)',
+    description: 'One subscription with its lines (item, quantity, price, from and to). Read only.',
+    collection: 'subscriptions',
+    path: '/subscription/Subscriptions',
+    idName: 'subscriptionId',
+    resultKey: 'subscription',
+    lines: { collection: 'subscriptionLines', path: '/subscription/SubscriptionLines', parentField: 'EntryID' },
+  }),
+  listTool({
+    name: 'exact_list_variable_mutations',
+    title: 'List variable payroll entries (Exact Online)',
+    description: 'Variable payroll entries for a payroll year and period: employee, type (days or hours worked, ill, on leave, or a payroll component), value and description. Filter by employee, year and period.',
+    collection: 'variableMutations',
+    path: '/payroll/VariableMutations',
+    resultKey: 'variableMutations',
+    shape: {
+      employeeId: guid('Only this employee.').optional(),
+      payrollYear: year.optional().describe('Payroll year.'),
+      payrollPeriod: z.number().int().min(1).max(53).optional().describe('Payroll period (with payrollYear).'),
+    },
+    conditions: input => [
+      eqGuid('EmployeeID', input.employeeId as string | undefined),
+      eqNumber('PayrollYear', input.payrollYear as number | undefined),
+      eqNumber('PayrollPeriod', input.payrollPeriod as number | undefined),
+    ],
+    check: input => (input.payrollPeriod !== undefined && input.payrollYear === undefined ? 'Give payrollYear with payrollPeriod.' : undefined),
+  }),
+  defineTool({
+    name: 'exact_create_variable_mutation',
+    title: 'Enter payroll days or hours (Exact Online)',
+    description: `Enter days or hours for an employee in a payroll period: worked, ill, on leave (care, partner, parental, maternity, unpaid). The employee's number is read from Exact. A payroll component (an amount such as a bonus or an allowance) cannot be entered here. ${WRITE_NOTE}`,
+    inputShape: {
+      employeeId: guid('The employee (list_employees).'),
+      payrollYear: year.describe('Payroll year.'),
+      payrollPeriod: z.number().int().min(1).max(53).describe('Payroll period.'),
+      type: z.enum(Object.keys(VARIABLE_MUTATION_TYPES) as [VariableMutationType]).describe('What is entered: days_worked, hours_worked, days_ill, hours_ill, days_leave, hours_leave and the other kinds of leave.'),
+      value: z.number().finite().min(-1000).max(1000).describe('The number of days or hours.'),
+      description: text(255).optional().describe('Description.'),
+      notes: text(4000).optional().describe('Notes.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Entered payroll days or hours.',
+    upstream: [READ(key('/payroll/Employees', 'employeeId')), WRITE('POST', '/payroll/VariableMutations')],
+    change: change('create', 'variable_mutation', { employeeId: 'guid', payrollYear: 'number', payrollPeriod: 'number', type: 'kind' }),
+    handler: async (client, input) => createVariableMutation(client, input as never),
+  }),
+  defineTool({
+    name: 'exact_update_variable_mutation',
+    title: 'Update payroll days or hours (Exact Online)',
+    description: `Change the value, description or notes of an entry of days or hours; an entry of a payroll component is refused. The answer holds the old values under before. ${WRITE_NOTE}`,
+    inputShape: {
+      mutationId: guid('The entry (list_variable_mutations).'),
+      value: z.number().finite().min(-1000).max(1000).optional().describe('The number of days or hours.'),
+      description: text(255).optional().describe('Description.'),
+      notes: text(4000).optional().describe('Notes.'),
+    },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Updated payroll days or hours.',
+    upstream: [READ(key('/payroll/VariableMutations', 'mutationId')), WRITE('PUT', key('/payroll/VariableMutations', 'mutationId'))],
+    change: change('update', 'variable_mutation', { mutationId: 'guid', fields: 'fields' }),
+    check: someChange('mutationId'),
+    handler: async (client, input) => updateVariableMutation(client, input as never),
+  }),
+
+  // -------------------------------------------------------------------------
+  // Overviews in a fixed form
+
+  defineTool({
+    name: 'exact_get_customer_overview',
+    title: 'Customer overview (Exact Online)',
+    description:
+      'Everything about one customer in one answer, in a fixed form: code, name, status, e-mail and payment condition; what the customer owes per currency, of which overdue, and the oldest due date; the latest sales invoices; open quotations; open sales orders. Amounts are decimal strings with two decimals. Bank details are never shown.',
+    inputShape: {
+      accountId: guid('The customer (list_accounts).'),
+      asOf: dateSchema.optional().describe('Count overdue from this date, YYYY-MM-DD (default today).'),
+      recent: z.number().int().min(1).max(20).optional().describe('How many of the latest invoices (default 5).'),
+    },
+    outputShape: customerOverviewShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched customer overview.',
+    upstream: [READ(key('/crm/Accounts', 'accountId')), READ('/cashflow/Receivables'), READ('/salesinvoice/SalesInvoices'), READ('/crm/Quotations'), READ('/salesorder/SalesOrders')],
+    handler: async (client, input) => customerOverview(client, input as never),
+  }),
+  defineTool({
+    name: 'exact_get_project_overview',
+    title: 'Project overview (Exact Online)',
+    description:
+      'One project in one answer, in a fixed form: code, customer, manager and dates; the budget (amount, costs, revenue, hours); hours written by status (draft, submitted, approved) and per employee; hours left against the budget; the value of the hours. Amounts and hours are decimal strings with two decimals.',
+    inputShape: {
+      projectId: guid('The project (list_projects).'),
+      to: dateSchema.optional().describe('Count hours up to and including this date, YYYY-MM-DD (default all).'),
+    },
+    outputShape: projectOverviewShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched project overview.',
+    upstream: [READ(key('/project/Projects', 'projectId')), READ('/project/TimeTransactions'), READ('/system/Divisions')],
+    handler: async (client, input) => projectOverview(client, input as never),
+  }),
+  defineTool({
+    name: 'exact_get_financial_overview',
+    title: 'Financial overview (Exact Online)',
+    description:
+      'How the business is doing, in one answer in a fixed form: the result (profit or loss) for a financial year and a range of its periods (without toPeriod, a running year up to and including the period of today), the same calendar dates one year earlier as periods of the previous financial year, and what customers owe and the company owes today by age group, per currency. A financial year need not be a calendar year and two years need not have the same periods: the comparison goes by dates, and the dates of both are given. Amounts are decimal strings with two decimals.',
+    inputShape: {
+      year: year.describe('Financial year.'),
+      fromPeriod: period.optional().describe('First period (default all).'),
+      toPeriod: period.optional().describe('Last period (default all).'),
+      compareWithPreviousYear: z.boolean().optional().describe('Also the same periods of the previous year (default true).'),
+    },
+    outputShape: financialOverviewShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched financial overview.',
+    upstream: [
+      READ('/financial/ReportingBalance'),
+      READ('/system/Divisions'),
+      READ('/financial/FinancialPeriods'),
+      READ('/read/financial/AgingReceivablesList'),
+      READ('/read/financial/AgingPayablesList'),
+    ],
+    check: periodOrder,
+    handler: async (client, input) => financialOverview(client, input as never),
+  }),
+  defineTool({
+    name: 'exact_get_debtor_follow_up',
+    title: 'Debtors to chase (Exact Online)',
+    description:
+      'Who to chase for payment, in one answer in a fixed form: every customer with an unpaid item (open or selected for collection) past its due date, with what is open and overdue per currency, the number of overdue invoices, the oldest due date and how many days overdue, the largest overdue amount first, and totals per currency. Credit notes lower the amounts. Amounts are decimal strings with two decimals.',
+    inputShape: {
+      asOf: dateSchema.optional().describe('Count overdue from this date, YYYY-MM-DD (default today).'),
+      minDaysOverdue: z.number().int().min(0).max(3650).optional().describe('Only items more than this many days past due (default 0).'),
+    },
+    outputShape: debtorFollowUpShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched debtors to chase.',
+    upstream: [READ('/cashflow/Receivables')],
+    handler: async (client, input) => debtorFollowUp(client, input as never),
+  }),
+  defineTool({
+    name: 'exact_get_cash_position',
+    title: 'Cash position (Exact Online)',
+    description:
+      'How much money the company has in the books, in a fixed form: the balance of every bank, cash, credit card and payment service account at the end of a period of a financial year (without toPeriod, a running year up to the period of today), in the administration’s currency, with the total. What is booked, not what the bank shows today: statements not yet booked are not in it. Amounts are decimal strings with two decimals.',
+    inputShape: {
+      year: year.describe('Financial year.'),
+      toPeriod: period.optional().describe('Balances at the end of this period (default the period of today in a running year, else the last).'),
+    },
+    outputShape: cashPositionShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched the cash position.',
+    upstream: [READ('/financial/FinancialPeriods'), READ('/financial/GLAccounts'), READ('/financial/ReportingBalance'), READ('/system/Divisions')],
+    handler: async (client, input) => cashPosition(client, input as never),
   }),
 ];
 
@@ -1661,10 +2240,11 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
         title: tool.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
         annotations: tool.annotations,
       },
       async (input: Record<string, unknown>) => {
-        let result: { content: Array<{ type: 'text'; text: string }>; isError?: true };
+        let result: { content: Array<{ type: 'text'; text: string }>; isError?: true; structuredContent?: Record<string, unknown> };
         try {
           // In a scope with this server's redactor, like a gateway call: audit records and context are redacted.
           const data = await runInCallScope({ redactor: client.redactor }, () => executeTool(tool, client, input));
@@ -1818,10 +2398,19 @@ export function compactJson(data: unknown): string {
   return JSON.stringify(data ?? null);
 }
 
-function mcpToolResult(tool: ToolDefinition, data: unknown) {
+/** Given first when an answer did not fit the tool's fixed form: our own text. The data follows as text only. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  'The answer did not fit the fixed form of this tool, so it is given as text only. The data below is what Exact Online gave.';
+
+export function mcpToolResult(tool: ToolDefinition, data: unknown) {
   const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: compactJson(data) }];
   if (tool.returnsUpstreamContent) {
     content.push({ type: 'text', text: UNTRUSTED_RESULT_NOTE });
   }
-  return { content };
+  if (!tool.outputSchema) return { content };
+  // The SDK client checks structuredContent against the listed form, so an answer that does not fit goes as text.
+  if (!tool.outputSchema.safeParse(data).success) {
+    return { isError: true as const, content: [{ type: 'text' as const, text: OUTPUT_NOT_IN_FORM_NOTE }, ...content] };
+  }
+  return { content, structuredContent: data as Record<string, unknown> };
 }

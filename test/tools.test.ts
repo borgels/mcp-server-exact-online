@@ -198,9 +198,9 @@ describe('gateway export', () => {
       'delete_time_transaction_draft',
     ]);
     // Nothing that changes the chart of accounts, VAT codes, journals, users, roles or settings, bank details or payments.
-    // The one exception is register_payment, which records in the books a payment that has happened and moves no money.
+    // The exceptions are register_payment and create_bank_entry, which book what happened on a bank or cash account and move no money.
     for (const tool of exactGatewayTools) {
-      if (tool.riskLevel !== 'read' && tool.name !== 'register_payment') {
+      if (tool.riskLevel !== 'read' && tool.name !== 'register_payment' && tool.name !== 'create_bank_entry') {
         expect(tool.name).not.toMatch(/gl_account|vat_code|journal$|journals|user|role|setting|bank|payment|division/);
       }
     }

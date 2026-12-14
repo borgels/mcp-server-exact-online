@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- The client secret is admitted from 12 characters: Exact Online's App Center gives an app a client secret of 12
+  printable characters, and 0.1.1 refused it (it needed 16), so no gateway could be created with a real app. Every
+  other secret (the refresh token, the access token, the pseudonym key) still needs 16.
+
 ## 0.1.1
 
 - Redaction of answers: only whole secrets and their encoded forms (as they are, URL-encoded, JSON-escaped) are removed

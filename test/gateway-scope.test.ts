@@ -68,6 +68,15 @@ describe('audit records', () => {
     expect(() => testGateway({ accessToken: '1234567890123456', baseUrl: BASE, policy: {} })).not.toThrow();
   });
 
+  it('admit the client secret Exact gives an app (12 characters), and still refuse a shorter one or a short refresh token', () => {
+    const token = '1234567890123456';
+    // Exact's App Center gives a client secret of 12 printable characters.
+    expect(() => testGateway({ accessToken: token, clientSecret: 'Zq7Wx3Pk9Lm2', baseUrl: BASE, policy: {} })).not.toThrow();
+    expect(() => testGateway({ accessToken: token, clientSecret: 'Zq7Wx3Pk9Lm', baseUrl: BASE, policy: {} })).toThrow(/key was refused/);
+    // The refresh token keeps the 16-character floor.
+    expect(() => testGateway({ accessToken: 'Zq7Wx3Pk9Lm2', baseUrl: BASE, policy: {} })).toThrow(/key was refused/);
+  });
+
   it('keep the instance key out, refusals, input and metadata included', async () => {
     const records: AuditRecord[] = [];
     const gw = testGateway({

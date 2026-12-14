@@ -13,7 +13,7 @@ import {
 import { ConfigError } from './config-env.js';
 import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
 import { fixedOutputs, withheldResult } from './fallbacks.js';
-import { admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
+import { MIN_CLIENT_SECRET_LENGTH, admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
 import {
   auditRejectedCall,
   EXACT_TOOLS,
@@ -350,9 +350,10 @@ function admittedSecret(options: ExactGatewayOptions, name: SecretName): string 
       `createExactGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
     );
   }
-  // Key admission (src/key-admission.ts): printable ASCII of 16 characters or more, sharing no piece with any text of
-  // ours. Checked before anything is built from the key; the refusal is a fixed text that holds no piece of it.
-  if (!admitsKey(value.trim())) {
+  // Key admission (src/key-admission.ts): printable ASCII of 16 characters or more (12 for the client secret, which is
+  // what Exact gives an app), sharing no piece with any text of ours. Checked before anything is built from the key;
+  // the refusal is a fixed text that holds no piece of it.
+  if (!admitsKey(value.trim(), name === 'clientSecret' ? MIN_CLIENT_SECRET_LENGTH : undefined)) {
     throw new ConfigError(keyRefusedText(value.trim()));
   }
   return value.trim();

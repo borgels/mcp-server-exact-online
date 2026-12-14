@@ -16,7 +16,8 @@
  * so a fallback never holds a piece either.
  *
  * Admission:
- * - printable ASCII only (0x21-0x7E) and at least MIN_KEY_LENGTH characters;
+ * - printable ASCII only (0x21-0x7E) and at least MIN_KEY_LENGTH characters (MIN_CLIENT_SECRET_LENGTH for the
+ *   client secret Exact gives an app, which is 12 characters);
  * - no piece shared with FIXED_CORPUS (every string literal in src/, from
  *   scripts/fixed-corpus.mjs). This is only a cheap first filter: the sink
  *   check above is what guarantees;
@@ -29,6 +30,11 @@
 import { FIXED_CORPUS } from './fixed-corpus.generated.js';
 
 export const MIN_KEY_LENGTH = 16;
+/**
+ * The client secret Exact Online gives an app in its App Center is 12 printable characters, so the client secret is
+ * admitted from 12. Every other secret (a refresh token, an access token, a pseudonym key) still needs MIN_KEY_LENGTH.
+ */
+export const MIN_CLIENT_SECRET_LENGTH = 12;
 export const KEY_FRAGMENT_LENGTH = 6;
 export const KEY_REFUSED = 'The key was refused: it is too short, or it shares text with this server’s own texts.';
 /** Printable ASCII without the space: what a key or a session id may consist of. */
@@ -51,8 +57,8 @@ function pieces(): Set<string> {
 }
 
 /** Whether a secret passes the form check and the corpus filter. The gateway also checks its fallbacks. */
-export function admitsKey(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length < MIN_KEY_LENGTH || !PRINTABLE_ASCII.test(value)) {
+export function admitsKey(value: unknown, minLength: number = MIN_KEY_LENGTH): value is string {
+  if (typeof value !== 'string' || value.length < minLength || !PRINTABLE_ASCII.test(value)) {
     return false;
   }
   const corpus = pieces();

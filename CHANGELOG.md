@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The client secret is admitted from 12 characters: Exact Online's App Center gives an app a client secret of 12
+  printable characters, and a gateway could not be created with it (16 were needed). Every other secret still needs
+  16. Released on the 0.1 line as 0.1.2.
+
 ## 0.2.0
 
 - Lines after the document is made (#6): `exact_change_sales_invoice_lines`, `exact_change_sales_order_lines` and

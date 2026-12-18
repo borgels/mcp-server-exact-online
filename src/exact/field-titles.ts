@@ -162,7 +162,7 @@ export function titled<S extends z.ZodRawShape>(shape: S, titles: Readonly<Recor
     if (title === undefined) throw new Error(`The field ${key} of a change tool has no title.`);
     out[key] = schema.meta({ title });
   }
-  return out as S;
+  return out as unknown as S;
 }
 
 /**

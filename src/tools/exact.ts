@@ -2017,7 +2017,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'exact_get_attachment_file',
     title: 'Get attached file (Exact Online)',
-    description: `One file attached to a document (the attachment id from get_document): a scanned invoice, a receipt, a contract. Where the host gives links, the answer is the file's name, type and size and a short-lived link the person can open (a small image is also shown); otherwise the content comes base64-encoded, at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Nothing is kept.`,
+    description: `One file attached to a document (the attachment id from get_document): a scanned invoice, a receipt, a contract. Where the host gives links, the answer is the file's name, type and size and a link the person can open for a while (a small image is also shown); otherwise the content comes base64-encoded, at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Nothing is kept.`,
     inputShape: { attachmentId: guid('The attachment (ID in the lines of get_document).') },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,

@@ -834,7 +834,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "One booked cash entry with its lines.",
   "One contact person. Personal identification numbers are never shown.",
   "One document with the list of its attached files (id, name and size): get_attachment_file opens one.",
-  "One file attached to a document (the attachment id from get_document): a scanned invoice, a receipt, a contract. Where the host gives links, the answer is the file's name, type and size and a short-lived link the person can open (a small image is also shown); otherwise the content comes base64-encoded, at most ",
+  "One file attached to a document (the attachment id from get_document): a scanned invoice, a receipt, a contract. Where the host gives links, the answer is the file's name, type and size and a link the person can open for a while (a small image is also shown); otherwise the content comes base64-encoded, at most ",
   "One general journal entry with its lines.",
   "One item.",
   "One outcome per row, in the order of items.",

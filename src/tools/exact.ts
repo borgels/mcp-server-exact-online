@@ -35,7 +35,6 @@ import {
   ACCEPT_ACTIONS,
   ACCOUNT_STATUS,
   acceptQuotation,
-  attachFile,
   changeLines,
   changePurchaseOrderLines,
   createAccount,
@@ -43,8 +42,6 @@ import {
   createPurchaseOrder,
   createSalesItemPrice,
   createVariableMutation,
-  getAttachmentFile,
-  MAX_ATTACHMENT_BYTES,
   updatePurchaseOrder,
   updateSalesItemPrice,
   updateVariableMutation,
@@ -88,6 +85,17 @@ import {
   validatePolicyConfig,
 } from '../exact/policy.js';
 import { ISO_COUNTRY_CODES, titled } from '../exact/field-titles.js';
+import {
+  ATTACHMENT_EXTENSIONS,
+  ATTACHMENT_FILE_TYPES,
+  ATTACHMENT_MAX_BASE64,
+  ATTACHMENT_MAX_BYTES,
+  attachFile,
+  getAttachmentFile,
+  MAX_ATTACHMENT_BYTES,
+  openAttachmentFile,
+  type OpenedUpstreamFile,
+} from '../exact/files.js';
 import { agingReport, reportingBalanceReport, trialBalanceReport } from '../exact/reports.js';
 import {
   agedPayablesShape,
@@ -233,6 +241,51 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
    * non-GET requests, so a mis-annotated tool cannot write.
    */
   handler: (client: UpstreamClient, input: z.infer<z.ZodObject<S>>) => Promise<unknown>;
+  /**
+   * A tool that puts a file into Exact: where the file goes in its input (src/attachments.ts). `field` holds the
+   * base64, `nameField` and `typeField` the name and type; `maxBytes` and `types` (short names of the recognised
+   * types) are what the host may fill in. The server checks the file again.
+   */
+  file?: ToolFileField;
+  /**
+   * A tool that shows a file: opens it for a link the host made through `fileLinks`, with the ids the tool gave
+   * (they pass the tool's input schema). Read-only, like the tool.
+   */
+  openFile?: (client: UpstreamClient, input: Record<string, string>) => Promise<OpenedUpstreamFile>;
+}
+
+/** Where a file goes in a tool's input (ToolDefinition.file). */
+export interface ToolFileField {
+  readonly field: string;
+  readonly nameField?: string;
+  readonly typeField?: string;
+  readonly maxBytes: number;
+  readonly types: readonly string[];
+}
+
+/** The file fields of attach_file and create_document. */
+const FILE_FIELD: ToolFileField = Object.freeze({
+  field: 'contentBase64',
+  nameField: 'fileName',
+  typeField: 'contentType',
+  maxBytes: ATTACHMENT_MAX_BYTES,
+  types: ATTACHMENT_FILE_TYPES,
+});
+
+/** The input fields of a file: its name, its content as base64 and, when known, its type. */
+function fileShape(required: boolean) {
+  const content = z.string().min(4).max(ATTACHMENT_MAX_BASE64).describe(`The file, base64-encoded (standard alphabet, padded, no data: prefix). At most ${ATTACHMENT_MAX_BYTES / 1024 / 1024} MB.`);
+  const name = z
+    .string()
+    .trim()
+    .min(1)
+    .max(255)
+    .describe(`File name, e.g. invoice.pdf. Exact reads the type from the extension: ${ATTACHMENT_EXTENSIONS.join(', ')}; one is added when it is missing.`);
+  return {
+    fileName: required ? name : name.optional(),
+    contentBase64: required ? content : content.optional(),
+    contentType: z.string().trim().max(255).optional().describe('The file\'s type, e.g. application/pdf, when known. The type is read from the file itself where it can be.'),
+  };
 }
 
 function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>, 'inputSchema' | 'outputSchema'>): ToolDefinition {
@@ -913,7 +966,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   getTool({
     name: 'exact_get_purchase_entry',
     title: 'Get purchase entry (Exact Online)',
-    description: 'One purchase entry with its lines (accounts, amounts, VAT).',
+    description: 'One purchase entry with its lines (accounts, amounts, VAT). Document is the document with the scanned invoice: get_document lists its files.',
     collection: 'purchaseEntries',
     path: '/purchaseentry/PurchaseEntries',
     idName: 'entryId',
@@ -1240,7 +1293,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   listTool({
     name: 'exact_list_transaction_lines',
     title: 'List transaction lines (Exact Online)',
-    description: 'Booked lines of all journals (the general ledger): date, entry number, journal, account, relation, project, description, amount, VAT code and VAT amount. Filter by general ledger account, relation, project, financial year and period, or date.',
+    description: 'Booked lines of all journals (the general ledger): date, entry number, journal, account, relation, project, description, amount, VAT code and VAT amount. Document is the document of the entry (a scanned invoice or receipt): get_document lists its files. Filter by general ledger account, relation, project, financial year and period, or date.',
     collection: 'transactionLines',
     path: '/financialtransaction/TransactionLines',
     resultKey: 'transactionLines',
@@ -1537,17 +1590,19 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   listTool({
     name: 'exact_list_documents',
     title: 'List documents (Exact Online)',
-    description: 'Documents (scanned invoices, receipts, contracts, letters): subject, type, date, relation, linked entry or invoice. Filter by relation, type or document date.',
+    description: 'Documents (scanned invoices, receipts, contracts, letters): subject, type, date, relation, linked entry or invoice. Filter by relation, type, document date or the entry they belong to (entryId).',
     collection: 'documents',
     path: '/documents/Documents',
     resultKey: 'documents',
     shape: {
       accountId: guid('Only this relation.').optional(),
       type: z.number().int().min(1).max(100_000).optional().describe('Only this document type (list_document_types).'),
+      entryId: guid('Only documents of this entry (EntryID of a purchase or sales entry or a transaction line).').optional(),
       ...dateRange('document date'),
     },
     conditions: input => [
       eqGuid('Account', input.accountId as string | undefined),
+      eqGuid('FinancialTransactionEntryID', input.entryId as string | undefined),
       eqNumber('Type', input.type as number | undefined),
       dateFrom('DocumentDate', input.from as string | undefined),
       dateTo('DocumentDate', input.to as string | undefined),
@@ -1557,7 +1612,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   getTool({
     name: 'exact_get_document',
     title: 'Get document (Exact Online)',
-    description: 'One document with the list of its attached files (name and size; the files are not downloaded).',
+    description: 'One document with the list of its attached files (id, name and size): get_attachment_file opens one.',
     collection: 'documents',
     path: '/documents/Documents',
     idName: 'documentId',
@@ -1577,7 +1632,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'exact_create_document',
     title: 'Create document (Exact Online)',
-    description: `Create a document (for example a purchase invoice to book, or a contract) on a relation or project; attach the file with attach_file. ${WRITE_NOTE}`,
+    description: `Create a document (for example a purchase invoice to book, or a contract) on a relation or project; with the file (a scanned purchase invoice, a receipt) in the same call, or attach it afterwards with attach_file. Book a purchase invoice on it with create_purchase_entry (documentId). ${WRITE_NOTE}`,
     inputShape: {
       subject: text(200).min(1).describe('Subject.'),
       type: z.number().int().min(1).max(100_000).describe('Document type (list_document_types).').meta({ title: 'Dokumenttype' }),
@@ -1586,11 +1641,17 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       contactId: guid('The contact person.').optional(),
       projectId: guid('The project.').optional(),
       body: text(10_000).optional().describe('Text of the document.'),
+      ...fileShape(false),
     },
+    check: input =>
+      (input.fileName !== undefined || input.contentType !== undefined) && input.contentBase64 === undefined
+        ? 'fileName and contentType go with contentBase64: give the file too, or leave them out.'
+        : undefined,
+    file: FILE_FIELD,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created document.',
-    upstream: [WRITE('POST', '/documents/Documents')],
+    upstream: [WRITE('POST', '/documents/Documents'), WRITE('POST', '/documents/DocumentAttachments')],
     change: change('create', 'document', { type: 'number', accountId: 'guid', projectId: 'guid', documentDate: 'date' }),
     handler: async (client, input) => createDocument(client, input),
   }),
@@ -1600,20 +1661,15 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     description: `Attach a file (a PDF, an image, a spreadsheet) to a document. At most 7 MB. ${WRITE_NOTE}`,
     inputShape: {
       documentId: guid('The document (create_document or list_documents).'),
-      fileName: z
-        .string()
-        .trim()
-        .regex(/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,98}\.[A-Za-z0-9]{1,5}$/, 'a file name with an extension, e.g. invoice.pdf')
-        .refine(value => !value.includes('..'), 'without ..')
-        .describe('File name with extension, e.g. invoice.pdf.'),
-      contentBase64: z.string().min(4).max(9_800_000).describe('The file, base64-encoded.'),
+      ...fileShape(true),
     },
+    file: FILE_FIELD,
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Attached file.',
     upstream: [READ(key('/documents/Documents', 'documentId')), WRITE('POST', '/documents/DocumentAttachments')],
     change: change('attach', 'attachment', { documentId: 'guid' }),
-    handler: async (client, input) => attachFile(client, input),
+    handler: async (client, input) => attachFile(client, input as never),
   }),
 
   // -------------------------------------------------------------------------
@@ -1814,7 +1870,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   getTool({
     name: 'exact_get_purchase_invoice',
     title: 'Get purchase invoice (Exact Online)',
-    description: 'One purchase invoice from the purchase module with its lines (item or purchase order line, quantity, price, VAT).',
+    description: 'One purchase invoice from the purchase module with its lines (item or purchase order line, quantity, price, VAT). Document is the document with the scanned invoice: get_document lists its files.',
     collection: 'purchaseInvoices',
     path: '/purchase/PurchaseInvoices',
     idName: 'purchaseInvoiceId',
@@ -1961,13 +2017,14 @@ export const EXACT_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'exact_get_attachment_file',
     title: 'Get attached file (Exact Online)',
-    description: `The content of one file attached to a document (the attachment id from get_document), base64-encoded, with its name and type: a scanned invoice, a receipt, a contract. At most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB; a larger file is refused before it is fetched. Nothing is kept.`,
+    description: `One file attached to a document (the attachment id from get_document): a scanned invoice, a receipt, a contract. Where the host gives links, the answer is the file's name, type and size and a link the person can open for a while (a small image is also shown); otherwise the content comes base64-encoded, at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Nothing is kept.`,
     inputShape: { attachmentId: guid('The attachment (ID in the lines of get_document).') },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Fetched attached file.',
     upstream: [READ(key('/documents/DocumentAttachments', 'attachmentId')), { access: 'read', method: 'GET', path: '/docs/SysAttachment.aspx' }],
     handler: async (client, input) => getAttachmentFile(client, input as { attachmentId: string }),
+    openFile: async (client, input) => openAttachmentFile(client, input as { attachmentId: string }),
   }),
   listTool({
     name: 'exact_list_sales_item_prices',
@@ -2370,6 +2427,7 @@ export async function executeTool(
   client: RedactingClient,
   input: Record<string, unknown>,
   context?: CallContext,
+  run: (client: UpstreamClient, input: Record<string, unknown>) => Promise<unknown> = (c, i) => tool.handler(c, i as never),
 ): Promise<unknown> {
   const { requestId, caller } = normaliseCallContext(context);
   const target = auditTarget(input);
@@ -2393,7 +2451,7 @@ export async function executeTool(
 
   try {
     const handlerClient = tool.annotations.readOnlyHint ? readOnlyClient(client, tool.name) : client;
-    const result = await tool.handler(handlerClient, input as never);
+    const result = await run(handlerClient, input);
     await writeAuditEvent({
       requestId,
       tool: tool.name,

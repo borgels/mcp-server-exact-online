@@ -55,10 +55,10 @@ Every tool, with what it refuses, is in [docs/tools.md](docs/tools.md).
 
 ## Quick start
 
-Requires Node.js 22 or later, an Exact Online app and a connected administration (see [docs/configuration.md](docs/configuration.md#access-to-exact-online)). The package is not on npm; install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-exact-online/releases) (replace `0.3.0` with the version you want):
+Requires Node.js 22 or later, an Exact Online app and a connected administration (see [docs/configuration.md](docs/configuration.md#access-to-exact-online)). The package is not on npm; install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-exact-online/releases) (replace `0.4.0` with the version you want):
 
 ```bash
-npm install -g https://github.com/borgels/mcp-server-exact-online/releases/download/v0.3.0/mcp-server-exact-online-0.3.0.tgz
+npm install -g https://github.com/borgels/mcp-server-exact-online/releases/download/v0.4.0/mcp-server-exact-online-0.4.0.tgz
 ```
 
 This puts the `mcp-server-exact-online` command (the stdio server) on your PATH. Or build from source:

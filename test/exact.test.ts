@@ -462,13 +462,15 @@ describe('quotations and time', () => {
 });
 
 describe('documents', () => {
-  it('attaches a file as base64 to a document of this administration, and refuses bad base64 or an extension not on the list', async () => {
+  it('attaches a file as base64 to a document of this administration, and refuses bad base64 or a file of another type', async () => {
     const { gw, calls, fetchImpl } = fake({
       [`GET ${at('/documents/Documents', g(15))}`]: one({ ID: g(15), Subject: 'Factuur' }),
       [`POST ${API}/documents/DocumentAttachments`]: { status: 201, body: { d: { ID: g(16), Document: g(15), FileName: 'factuur.pdf', FileSize: 9, Url: 'https://x' } } },
     });
     expect((await gw.callTool('attach_file', { documentId: g(15), fileName: 'factuur.pdf', contentBase64: 'not base64!' })).isError).toBe(true);
-    expect((await gw.callTool('attach_file', { documentId: g(15), fileName: 'script.exe', contentBase64: 'JVBERi0xLjQK' })).isError).toBe(true);
+    // An executable is none of the types Exact takes, whatever its name says.
+    expect((await gw.callTool('attach_file', { documentId: g(15), fileName: 'factuur.pdf', contentBase64: Buffer.from('MZ\x90\x00binary').toString('base64') })).isError).toBe(true);
+    expect((await gw.callTool('attach_file', { documentId: g(15), fileName: 'script.exe', contentBase64: Buffer.from('MZ\x90\x00binary').toString('base64') })).isError).toBe(true);
     expect(fetchImpl).not.toHaveBeenCalled();
     const result = await gw.callTool('attach_file', { documentId: g(15), fileName: 'factuur.pdf', contentBase64: 'JVBERi0xLjQK' });
     expect(result.structuredContent).toEqual({ attachment: { ID: g(16), Document: g(15), FileName: 'factuur.pdf', FileSize: 9 } });

@@ -33,6 +33,7 @@ export const FIELD_TITLES: Readonly<Record<string, string>> = {
   code: 'Nummer',
   contactId: 'Kontaktperson',
   contentBase64: 'Fil',
+  contentType: 'Filtype',
   costCenter: 'Omkostningssted',
   costPriceNew: 'Ny kostpris',
   costUnit: 'Omkostningsbærer',

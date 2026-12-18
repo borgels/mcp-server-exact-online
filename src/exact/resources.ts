@@ -157,7 +157,7 @@ export const COLLECTIONS = {
   salesEntries: c(
     '/salesentry/SalesEntries',
     'EntryID',
-    'EntryID,EntryNumber,InvoiceNumber,Type,TypeDescription,Status,StatusDescription,EntryDate,DueDate,Customer,CustomerName,Journal,Currency,AmountFC,VATAmountFC,AmountDC,Description,YourRef,PaymentReference,ReportingYear,ReportingPeriod,Modified',
+    'EntryID,EntryNumber,InvoiceNumber,Type,TypeDescription,Status,StatusDescription,EntryDate,DueDate,Customer,CustomerName,Journal,Currency,AmountFC,VATAmountFC,AmountDC,Description,YourRef,PaymentReference,ReportingYear,ReportingPeriod,Document,DocumentSubject,Modified',
   ),
   salesEntryLines: c(
     '/salesentry/SalesEntryLines',
@@ -167,7 +167,7 @@ export const COLLECTIONS = {
   purchaseEntries: c(
     '/purchaseentry/PurchaseEntries',
     'EntryID',
-    'EntryID,EntryNumber,InvoiceNumber,Type,TypeDescription,Status,StatusDescription,EntryDate,DueDate,Supplier,SupplierName,Journal,Currency,AmountFC,VATAmountFC,AmountDC,Description,YourRef,PaymentReference,ReportingYear,ReportingPeriod,Modified',
+    'EntryID,EntryNumber,InvoiceNumber,Type,TypeDescription,Status,StatusDescription,EntryDate,DueDate,Supplier,SupplierName,Journal,Currency,AmountFC,VATAmountFC,AmountDC,Description,YourRef,PaymentReference,ReportingYear,ReportingPeriod,Document,DocumentSubject,Modified',
   ),
   purchaseEntryLines: c(
     '/purchaseentry/PurchaseEntryLines',
@@ -212,7 +212,7 @@ export const COLLECTIONS = {
   transactionLines: c(
     '/financialtransaction/TransactionLines',
     'ID',
-    'ID,EntryID,EntryNumber,Date,DueDate,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,Account,AccountCode,AccountName,Description,AmountDC,AmountFC,AmountVATBaseFC,AmountVATFC,VATCode,VATPercentage,Currency,InvoiceNumber,PaymentReference,Type,Status,Project,ProjectCode,CostCenter,CostUnit',
+    'ID,EntryID,EntryNumber,Date,DueDate,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,Account,AccountCode,AccountName,Description,AmountDC,AmountFC,AmountVATBaseFC,AmountVATFC,VATCode,VATPercentage,Currency,InvoiceNumber,PaymentReference,Type,Status,Project,ProjectCode,CostCenter,CostUnit,Document,DocumentSubject',
   ),
   bankEntries: c(
     '/financialtransaction/BankEntries',

@@ -1,5 +1,6 @@
 import type { UpstreamClient } from './client.js';
 import { createdRecord, eqGuid, eqText, getOne, keyPath, listPage, pathOf, UnexpectedAnswerError, type CollectionName, type Json } from './resources.js';
+import { checkAttachment, postAttachment } from './files.js';
 import { isGuid } from './values.js';
 
 /**
@@ -619,41 +620,25 @@ const DOCUMENT_FIELDS = {
   body: 'Body',
 } as const;
 
+/**
+ * Create a document, and put a file on it in the same call when one is given. The file is checked before anything
+ * is sent. When Exact refuses the file after the document was made, the document is kept and the answer says so.
+ */
 export async function createDocument(client: UpstreamClient, input: Record<string, unknown>): Promise<Json> {
-  return { document: createdRecord(await client.post(pathOf('documents'), mapped(input, DOCUMENT_FIELDS)), 'ID') };
-}
-
-/** The file types a file may be attached as, with the extensions that go with each. */
-export const ATTACHMENT_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'tif', 'tiff', 'txt', 'csv', 'xml', 'xlsx', 'docx'] as const;
-
-/** Standard base64 (with padding), decoded strictly: anything that does not encode back to the same text is refused. */
-export function decodeBase64(value: string): Uint8Array | undefined {
-  const text = value.replace(/\s+/g, '');
-  if (text.length === 0 || text.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return undefined;
-  const bytes = Buffer.from(text, 'base64');
-  return bytes.toString('base64') === text ? new Uint8Array(bytes) : undefined;
-}
-
-export async function attachFile(
-  client: UpstreamClient,
-  input: { documentId: string; fileName: string; contentBase64: string },
-): Promise<Json> {
-  const bytes = decodeBase64(input.contentBase64);
-  if (!bytes) throw new Error('contentBase64 is not valid base64. Nothing was sent.');
-  const extension = input.fileName.split('.').pop()?.toLowerCase() ?? '';
-  if (!(ATTACHMENT_EXTENSIONS as readonly string[]).includes(extension)) {
-    throw new Error(`The file name must end in one of ${ATTACHMENT_EXTENSIONS.join(', ')}. Nothing was sent.`);
+  const { fileName, contentBase64, contentType, ...fields } = input;
+  const file = typeof contentBase64 === 'string'
+    ? checkAttachment({ contentBase64, ...(typeof fileName === 'string' ? { fileName } : {}), ...(typeof contentType === 'string' ? { contentType } : {}) })
+    : undefined;
+  const document = createdRecord(await client.post(pathOf('documents'), mapped(fields, DOCUMENT_FIELDS)), 'ID');
+  if (!file) return { document };
+  const documentId = typeof document.ID === 'string' && isGuid(document.ID) ? document.ID : undefined;
+  if (!documentId) return { document, attachment: null, fileNotAttached: 'Exact did not give the new document an id, so the file was not attached. Find the document and attach the file with attach_file.' };
+  try {
+    return { document, attachment: await postAttachment(client, documentId, file) };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    return { document, attachment: null, fileNotAttached: `The document was created, but the file was not attached (${reason}). Attach it with attach_file.` };
   }
-  // The document must exist in this administration before a file is put on it.
-  await getOne(client, 'documents', input.documentId, 'documentId');
-  const answer = await client.post(pathOf('documentAttachments'), {
-    Document: input.documentId.toLowerCase(),
-    FileName: input.fileName,
-    Attachment: Buffer.from(bytes).toString('base64'),
-  });
-  const attachment = createdRecord(answer, 'ID');
-  // The file itself is not given back; only what names it.
-  return { attachment: { ID: attachment.ID, Document: attachment.Document ?? null, FileName: attachment.FileName ?? null, FileSize: attachment.FileSize ?? null } };
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,34 +1146,4 @@ export async function updateVariableMutation(
   const map = { value: 'Value', description: 'Description', notes: 'Notes' } as const;
   const variableMutation = await changeAndRead(client, 'variableMutations', input.mutationId, 'mutationId', mapped(input, map));
   return { before: before(current, fieldsSet(input, map)), variableMutation };
-}
-
-// ---------------------------------------------------------------------------
-// The content of an attached file (issue #11)
-
-/** The largest file the tool fetches; a larger one is refused before it is fetched. */
-export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-
-/**
- * The content of one file attached to a document in this administration, as
- * base64: the attachment record is read first (it must exist in this
- * division, and its size must be within the limit), then the file is fetched
- * from Exact's own download address for that attachment, which the client
- * builds itself. Nothing is kept.
- */
-export async function getAttachmentFile(client: UpstreamClient, input: { attachmentId: string }): Promise<Json> {
-  const attachment = await getOne(client, 'documentAttachments', input.attachmentId, 'attachmentId');
-  const declared = typeof attachment.FileSize === 'number' ? attachment.FileSize : undefined;
-  if (declared !== undefined && declared > MAX_ATTACHMENT_BYTES) {
-    throw new Error(`Refused: the file is larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Open it in Exact Online. Nothing was fetched.`);
-  }
-  const file = await client.downloadAttachment(input.attachmentId, MAX_ATTACHMENT_BYTES);
-  return {
-    attachmentId: input.attachmentId.toLowerCase(),
-    documentId: isGuid(attachment.Document) ? attachment.Document.toLowerCase() : null,
-    fileName: typeof attachment.FileName === 'string' ? attachment.FileName : null,
-    contentType: file.contentType,
-    size: file.bytes.byteLength,
-    contentBase64: Buffer.from(file.bytes).toString('base64'),
-  };
 }

@@ -62,7 +62,7 @@ export type BatchRowAnswer =
   | { status: 'failed' | 'unknown'; reason: string; httpStatus?: number };
 
 /**
- * Thrown by `sendOne` (or `sendAll`) when the row was not sent at all, for example because a lookup before the write
+ * Thrown by `sendOne` (or `sendAll`) when the row was not sent at all, such as when a lookup before the write
  * found that it cannot be made. The row is then `failed`, with this message as the reason. Any other error leaves the
  * row `unknown` unless its HTTP status says the system refused it.
  */

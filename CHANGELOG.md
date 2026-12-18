@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0
+
+- Files in, the same way as in the other servers (`src/attachments.ts`, shared from the template at v0.10.1):
+  `exact_attach_file` checks the file with `decodeFileInput` (strict base64, the size from its length before anything
+  is decoded, the type read from the first bytes), and its catalog entry has a `file` mark (`contentBase64`,
+  `fileName`, `contentType`, at most 7 MB, `pdf`, `jpeg`, `png`, `gif`, `tiff`, `xml`) so a host can fill the file in
+  itself. Text, CSV and Office files (`txt`, `csv`, `xlsx`, `docx`), which the shared code cannot recognise, are taken
+  by their name or the given `contentType` once the base64 and size have passed, with a check of their first bytes.
+  The name may be any name now; the type's extension is added when it is missing, and a name that says another type is
+  refused. The fields are as before, plus an optional `contentType`.
+- `exact_create_document` takes the file too (the same fields and mark), so a scanned purchase invoice is filed with
+  its file in one call. The file is checked before anything is sent; when Exact refuses it after the document was
+  made, the document is kept and the answer says so (`fileNotAttached`).
+- Files out as a link: `exact_get_attachment_file` gives, through `./gateway` with the host's `fileLinks`, the file's
+  name, type and size and the host's short-lived link instead of the bytes, and shows a small JPEG or PNG (at most
+  100 KB) as an image (`shown`). The gateway's new `openFile(tool, ids)` opens the file for the link: the attachment is
+  read again in this administration and the file is fetched from Exact's own download address (at most 25 MB), checked
+  for the connection's secrets and passed on as a stream. Without `fileLinks` (and on the MCP server) the content
+  still comes as base64, at most 5 MB.
+- From an entry to its files: purchase and sales entries and transaction lines give `Document` and `DocumentSubject`,
+  `exact_list_documents` filters by the entry (`entryId`), and `exact_get_document` lists the files that
+  `exact_get_attachment_file` opens. A booked purchase invoice is two lookups from its scanned file.
+- Shared files from the template v0.10.1: `src/attachments.ts`, `src/functions.ts`, `src/vendor-message.ts`, their
+  tests, `src/batch.ts` and the conformance test, which checks the `file` mark. The CI and release workflows keep this
+  server's form, as `server.json` names no npm package yet.
+
 ## 0.3.0
 
 - Every field of every change tool has a short title in Danish (JSON Schema `title`), also the fields of lines, so a

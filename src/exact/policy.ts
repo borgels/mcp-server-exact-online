@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ConfigError, readEnvBoolean, readEnvList } from '../config-env.js';
 import type { SecretRedactor } from '../errors.js';
+import type { FileLinkRequest, FileLinkResult } from '../attachments.js';
 
 /**
  * Server-side guards that apply to every tool call, whether it arrives over
@@ -63,7 +64,15 @@ export interface ResolvedInstancePolicy {
 export interface CallScope {
   readonly policy?: ResolvedInstancePolicy;
   readonly redactor?: SecretRedactor;
+  /**
+   * The host's short-lived file links for this call (the gateway's `fileLinks`, bound to the tool). Absent on the MCP
+   * server and when the host gives none: a tool that shows a file then gives the file's content instead.
+   */
+  readonly fileLinks?: CallFileLinks;
 }
+
+/** The host's fileLinks for one call: the gateway adds the tool's name and checks the request. */
+export type CallFileLinks = (file: Omit<FileLinkRequest, 'tool'>) => Promise<FileLinkResult>;
 
 const callScope = new AsyncLocalStorage<CallScope>();
 
@@ -119,6 +128,11 @@ export function currentInstancePolicy(): ResolvedInstancePolicy | undefined {
 /** The redactor of the instance whose call is in progress, if any. */
 export function currentRedactor(): SecretRedactor | undefined {
   return callScope.getStore()?.redactor;
+}
+
+/** The host's file links for the call in progress (see CallScope.fileLinks), or undefined. */
+export function currentFileLinks(): CallFileLinks | undefined {
+  return callScope.getStore()?.fileLinks;
 }
 
 /** Text with the current instance's secrets redacted (unchanged outside a gateway call). */

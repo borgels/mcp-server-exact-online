@@ -87,7 +87,8 @@ import {
   runInCallScope,
   validatePolicyConfig,
 } from '../exact/policy.js';
-import { agingReport, reportingBalanceReport } from '../exact/reports.js';
+import { ISO_COUNTRY_CODES, titled } from '../exact/field-titles.js';
+import { agingReport, reportingBalanceReport, trialBalanceReport } from '../exact/reports.js';
 import {
   agedPayablesShape,
   agedReceivablesShape,
@@ -103,6 +104,7 @@ import {
   profitAndLossShape,
   projectOverview,
   projectOverviewShape,
+  trialBalanceShape,
 } from '../exact/overviews.js';
 import { daysBetween, GUID_PATTERN, isGuid, isIsoDate } from '../exact/values.js';
 
@@ -237,10 +239,13 @@ function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>,
   const description = definition.returnsUpstreamContent
     ? `${definition.description} ${UNTRUSTED_CONTENT_NOTE}`
     : definition.description;
+  // Every field of a change tool has a short Danish title, for a host that shows the change to a person (issue #35).
+  const inputShape = definition.annotations.readOnlyHint ? definition.inputShape : titled(definition.inputShape);
   return {
     ...definition,
     description,
-    inputSchema: z.strictObject(definition.inputShape),
+    inputShape,
+    inputSchema: z.strictObject(inputShape),
     ...(definition.outputShape ? { outputSchema: z.strictObject(definition.outputShape) } : {}),
   } as unknown as ToolDefinition;
 }
@@ -274,64 +279,84 @@ const money = z.number().finite().min(-1_000_000_000).max(1_000_000_000);
 const code = (max: number, example: string) =>
   z.string().trim().regex(new RegExp(`^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,${max - 1}}$`), `a code, e.g. ${example}`);
 const currency = z.string().trim().regex(/^[A-Z]{3}$/, 'a currency code, e.g. EUR').describe('Currency (default the administration’s).');
-const country = z.string().trim().regex(/^[A-Z]{2}$/, 'a country code, e.g. NL');
+/** A country as an ISO 3166-1 alpha-2 code (Exact's Country), in capitals whichever way it is written. */
+const country = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .refine(value => ISO_COUNTRY_CODES.has(value), 'an ISO 3166-1 alpha-2 country code, e.g. DK, NL or DE');
 const text = (max: number) => z.string().trim().max(max);
 const year = z.number().int().min(1900).max(2200);
 const period = z.number().int().min(1).max(99);
 
-const invoiceLine = z.strictObject({
-  itemId: guid('The item (list_items).'),
-  description: text(255).optional().describe('Line text (default the item’s).'),
-  quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity (default 1).'),
-  unitPrice: money.optional().describe('Price per unit (default the item’s price).'),
-  netPrice: money.optional().describe('Net price per unit after discount.'),
-  discount: z.number().min(0).max(1).optional().describe('Discount as a fraction: 0.1 is 10%.'),
-  vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes; default the item’s).'),
-  glAccountId: guid('Revenue account (list_gl_accounts; default the item’s).').optional(),
-  projectId: guid('Project.').optional(),
-  costCenter: code(10, '100').optional().describe('Cost center code.'),
-  costUnit: code(10, '100').optional().describe('Cost unit code.'),
-  deliveryDate: dateSchema.optional().describe('Delivery date, YYYY-MM-DD.'),
-  notes: text(4000).optional().describe('Notes on the line.'),
-});
+const invoiceLine = z.strictObject(
+  titled(
+    {
+      itemId: guid('The item (list_items).'),
+      description: text(255).optional().describe('Line text (default the item’s).'),
+      quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity (default 1).'),
+      unitPrice: money.optional().describe('Price per unit (default the item’s price).'),
+      netPrice: money.optional().describe('Net price per unit after discount.'),
+      discount: z.number().min(0).max(1).optional().describe('Discount as a fraction: 0.1 is 10%.'),
+      vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes; default the item’s).'),
+      glAccountId: guid('Revenue account (list_gl_accounts; default the item’s).').optional(),
+      projectId: guid('Project.').optional(),
+      costCenter: code(10, '100').optional().describe('Cost center code.'),
+      costUnit: code(10, '100').optional().describe('Cost unit code.'),
+      deliveryDate: dateSchema.optional().describe('Delivery date, YYYY-MM-DD.'),
+      notes: text(4000).optional().describe('Notes on the line.'),
+    },
+    { description: 'Linjetekst', glAccountId: 'Indtægtskonto' },
+  ),
+);
 // Exact has no revenue account on an order line, and no project or delivery date on a quotation line.
 const orderLine = invoiceLine.omit({ glAccountId: true });
 const quotationLine = orderLine
   .omit({ projectId: true, deliveryDate: true })
-  .extend({ optional: z.boolean().optional().describe('An optional line the customer may choose.') });
+  .extend(titled({ optional: z.boolean().optional().describe('An optional line the customer may choose.') }));
 const invoiceLines = z.array(invoiceLine).min(1).max(200);
 const orderLines = z.array(orderLine).min(1).max(200);
 const quotationLines = z.array(quotationLine).min(1).max(200);
 
-const purchaseOrderLine = z.strictObject({
-  itemId: guid('The item (list_items).'),
-  quantity: z.number().finite().min(-1_000_000).max(1_000_000).describe('Quantity in purchase units.'),
-  description: text(255).optional().describe('Line text (default the item’s).'),
-  netPrice: money.optional().describe('Net price per unit (default the supplier’s price).'),
-  unitPrice: money.optional().describe('Price per unit before discount.'),
-  discount: z.number().min(0).max(1).optional().describe('Discount as a fraction: 0.1 is 10%.'),
-  vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes).'),
-  receiptDate: dateSchema.optional().describe('Expected receipt date, YYYY-MM-DD.'),
-  projectId: guid('Project.').optional(),
-  costCenter: code(10, '100').optional().describe('Cost center code.'),
-  costUnit: code(10, '100').optional().describe('Cost unit code.'),
-  notes: text(4000).optional().describe('Notes on the line.'),
-});
+const purchaseOrderLine = z.strictObject(
+  titled(
+    {
+      itemId: guid('The item (list_items).'),
+      quantity: z.number().finite().min(-1_000_000).max(1_000_000).describe('Quantity in purchase units.'),
+      description: text(255).optional().describe('Line text (default the item’s).'),
+      netPrice: money.optional().describe('Net price per unit (default the supplier’s price).'),
+      unitPrice: money.optional().describe('Price per unit before discount.'),
+      discount: z.number().min(0).max(1).optional().describe('Discount as a fraction: 0.1 is 10%.'),
+      vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes).'),
+      receiptDate: dateSchema.optional().describe('Expected receipt date, YYYY-MM-DD.'),
+      projectId: guid('Project.').optional(),
+      costCenter: code(10, '100').optional().describe('Cost center code.'),
+      costUnit: code(10, '100').optional().describe('Cost unit code.'),
+      notes: text(4000).optional().describe('Notes on the line.'),
+    },
+    { description: 'Linjetekst' },
+  ),
+);
 
-const bankLine = z.strictObject({
-  date: dateSchema.describe('Date of the transaction, YYYY-MM-DD.'),
-  glAccountId: guid('The general ledger account (list_gl_accounts): the receivables or payables account for a payment by or to a relation.'),
-  amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount: positive is money in, negative money out.'),
-  accountId: guid('The relation (customer or supplier) the line concerns (list_accounts).').optional(),
-  description: text(255).optional().describe('Line text.'),
-  ourRef: z.number().int().min(1).max(999_999_999).optional().describe('Our invoice number the payment is for, so Exact can match it.'),
-  vatCode: code(10, '2').optional().describe('VAT code, for a cost booked directly from the bank (e.g. bank costs).'),
-  projectId: guid('Project.').optional(),
-  costCenter: code(10, '100').optional().describe('Cost center code.'),
-  costUnit: code(10, '100').optional().describe('Cost unit code.'),
-  documentId: guid('A document in Exact to link (create_document).').optional(),
-  notes: text(4000).optional().describe('Notes.'),
-});
+const bankLine = z.strictObject(
+  titled(
+    {
+      date: dateSchema.describe('Date of the transaction, YYYY-MM-DD.'),
+      glAccountId: guid('The general ledger account (list_gl_accounts): the receivables or payables account for a payment by or to a relation.'),
+      amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount: positive is money in, negative money out.'),
+      accountId: guid('The relation (customer or supplier) the line concerns (list_accounts).').optional(),
+      description: text(255).optional().describe('Line text.'),
+      ourRef: z.number().int().min(1).max(999_999_999).optional().describe('Our invoice number the payment is for, so Exact can match it.'),
+      vatCode: code(10, '2').optional().describe('VAT code, for a cost booked directly from the bank (e.g. bank costs).'),
+      projectId: guid('Project.').optional(),
+      costCenter: code(10, '100').optional().describe('Cost center code.'),
+      costUnit: code(10, '100').optional().describe('Cost unit code.'),
+      documentId: guid('A document in Exact to link (create_document).').optional(),
+      notes: text(4000).optional().describe('Notes.'),
+    },
+    { description: 'Linjetekst' },
+  ),
+);
 
 /** A line change names at least one line to add, change or remove. */
 const someLineChange = (input: Record<string, unknown>) =>
@@ -339,32 +364,42 @@ const someLineChange = (input: Record<string, unknown>) =>
     ? undefined
     : 'Give at least one line to add, update or remove.';
 
-const entryLine = z.strictObject({
-  glAccountId: guid('The general ledger account (list_gl_accounts).'),
-  amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount excluding VAT, in the entry currency.'),
-  description: text(255).optional().describe('Line text.'),
-  vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes).'),
-  vatAmount: money.optional().describe('VAT amount (default calculated by Exact from the VAT code).'),
-  quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity.'),
-  projectId: guid('Project.').optional(),
-  costCenter: code(10, '100').optional().describe('Cost center code.'),
-  costUnit: code(10, '100').optional().describe('Cost unit code.'),
-  notes: text(4000).optional().describe('Notes.'),
-});
+const entryLine = z.strictObject(
+  titled(
+    {
+      glAccountId: guid('The general ledger account (list_gl_accounts).'),
+      amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount excluding VAT, in the entry currency.'),
+      description: text(255).optional().describe('Line text.'),
+      vatCode: code(10, '2').optional().describe('VAT code (list_vat_codes).'),
+      vatAmount: money.optional().describe('VAT amount (default calculated by Exact from the VAT code).'),
+      quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity.'),
+      projectId: guid('Project.').optional(),
+      costCenter: code(10, '100').optional().describe('Cost center code.'),
+      costUnit: code(10, '100').optional().describe('Cost unit code.'),
+      notes: text(4000).optional().describe('Notes.'),
+    },
+    { description: 'Linjetekst', amount: 'Beløb uden moms' },
+  ),
+);
 const entryLines = z.array(entryLine).min(1).max(200);
 
-const journalLine = z.strictObject({
-  glAccountId: guid('The general ledger account (list_gl_accounts).'),
-  amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount: positive is a debit, negative a credit.'),
-  accountId: guid('A relation the line concerns (list_accounts).').optional(),
-  description: text(255).optional().describe('Line text.'),
-  vatCode: code(10, '2').optional().describe('VAT code, when the journal allows VAT.'),
-  quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity.'),
-  projectId: guid('Project.').optional(),
-  costCenter: code(10, '100').optional().describe('Cost center code.'),
-  costUnit: code(10, '100').optional().describe('Cost unit code.'),
-  notes: text(4000).optional().describe('Notes.'),
-});
+const journalLine = z.strictObject(
+  titled(
+    {
+      glAccountId: guid('The general ledger account (list_gl_accounts).'),
+      amount: money.refine(value => value !== 0, 'must not be 0').describe('Amount: positive is a debit, negative a credit.'),
+      accountId: guid('A relation the line concerns (list_accounts).').optional(),
+      description: text(255).optional().describe('Line text.'),
+      vatCode: code(10, '2').optional().describe('VAT code, when the journal allows VAT.'),
+      quantity: z.number().finite().min(-1_000_000).max(1_000_000).optional().describe('Quantity.'),
+      projectId: guid('Project.').optional(),
+      costCenter: code(10, '100').optional().describe('Cost center code.'),
+      costUnit: code(10, '100').optional().describe('Cost unit code.'),
+      notes: text(4000).optional().describe('Notes.'),
+    },
+    { description: 'Linjetekst' },
+  ),
+);
 
 /** A journal entry balances: at least two lines whose amounts add up to zero (to the cent). */
 function journalCheck(input: Record<string, unknown>): string | undefined {
@@ -482,7 +517,7 @@ const PROJECT_TYPES = [1, 2, 3, 4, 5] as const;
 
 const accountFields = {
   code: code(18, '1001').optional().describe('Your own code for the relation (Exact numbers it when left out).'),
-  status: z.enum(Object.keys(ACCOUNT_STATUS) as [keyof typeof ACCOUNT_STATUS]).optional().describe('customer, prospect, suspect or none.'),
+  status: z.enum(Object.keys(ACCOUNT_STATUS) as [keyof typeof ACCOUNT_STATUS]).optional().describe('customer (a customer), prospect (a possible customer), suspect (a lead not yet qualified) or none (none of these).'),
   isSupplier: z.boolean().optional().describe('Also a supplier.'),
   isSales: z.boolean().optional().describe('May be invoiced (a customer).'),
   blocked: z.boolean().optional().describe('Blocked for new transactions.'),
@@ -493,7 +528,9 @@ const accountFields = {
   addressLine2: text(255).optional().describe('Second address line.'),
   postcode: text(20).optional().describe('Postcode.'),
   city: text(100).optional().describe('City.'),
-  country: country.optional().describe('Country code, e.g. NL.'),
+  country: country
+    .optional()
+    .describe('Country of the address, as an ISO 3166-1 alpha-2 code: DK, NL, DE, BE, GB, US and so on (default the administration’s country). Give it for every relation abroad.'),
   vatNumber: text(30).optional().describe('VAT number.'),
   chamberOfCommerce: text(30).optional().describe('Chamber of Commerce number (KvK, KBO).'),
   paymentConditionSales: code(2, '30').optional().describe('Payment condition on sales (list_payment_conditions).'),
@@ -523,7 +560,7 @@ const contactFields = {
 
 const salesHeaderUpdate = {
   description: text(255).optional().describe('Description.'),
-  yourRef: text(30).optional().describe('The customer’s reference.'),
+  yourRef: text(30).optional().describe('The customer’s reference.').meta({ title: 'Kundens reference' }),
   paymentCondition: code(2, '30').optional().describe('Payment condition (list_payment_conditions).'),
   remarks: text(4000).optional().describe('Remarks.'),
 };
@@ -556,13 +593,13 @@ const itemFields = {
   glRevenueId: guid('Revenue account.').optional(),
   glCostsId: guid('Cost account.').optional(),
   costPriceNew: money.optional().describe('New cost price.'),
-  startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.'),
-  endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+  startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.').meta({ title: 'Gyldig fra' }),
+  endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.').meta({ title: 'Gyldig til' }),
   notes: text(4000).optional().describe('Notes.'),
 };
 
 const projectFields = {
-  accountId: guid('The customer (list_accounts).').optional(),
+  accountId: guid('The customer (list_accounts).').optional().meta({ title: 'Kunde' }),
   managerId: guid('The project manager (an employee).').optional(),
   classificationId: guid('Project classification.').optional(),
   startDate: dateSchema.optional().describe('Start date, YYYY-MM-DD.'),
@@ -579,9 +616,9 @@ const projectFields = {
 };
 
 const timeFields = {
-  quantity: z.number().finite().min(-1000).max(1000).optional().describe('Hours.'),
+  quantity: z.number().finite().min(-1000).max(1000).optional().describe('Hours.').meta({ title: 'Timer' }),
   date: dateSchema.optional().describe('Date, YYYY-MM-DD (default today).'),
-  accountId: guid('The customer (when not on a project).').optional(),
+  accountId: guid('The customer (when not on a project).').optional().meta({ title: 'Kunde' }),
   projectId: guid('The project (list_projects).').optional(),
   employeeId: guid('The employee (default the connected user’s).').optional(),
   activityId: guid('Activity (a part of the project).').optional(),
@@ -743,7 +780,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       orderedById: guid('The customer (list_accounts).'),
       invoiceToId: guid('Another relation to invoice (default the customer).').optional(),
       journal: code(10, '70').describe('The sales journal code (list_journals).'),
-      type: z.literal([8020, 8021]).optional().describe('8020 invoice (default) or 8021 credit note.'),
+      type: z.literal([8020, 8021]).optional().describe('8020 invoice (default) or 8021 credit note.').meta({ title: 'Faktura eller kreditnota' }),
       invoiceDate: dateSchema.optional().describe('Invoice date, YYYY-MM-DD (default today).'),
       dueDate: dateSchema.optional().describe('Due date, YYYY-MM-DD (default from the payment condition).'),
       orderDate: dateSchema.optional().describe('Order date, YYYY-MM-DD.'),
@@ -889,7 +926,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     description: `Book a purchase invoice or credit note from a supplier in a purchase journal. Lines carry the cost account, amount and VAT code. It pays no one: the supplier and its bank details come from Exact. ${WRITE_NOTE}`,
     inputShape: {
       supplierId: guid('The supplier (list_accounts).'),
-      yourRef: text(30).optional().describe('The supplier’s invoice number.'),
+      yourRef: text(30).optional().describe('The supplier’s invoice number.').meta({ title: 'Leverandørens fakturanummer' }),
       ...entryHeader,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -1029,7 +1066,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     inputShape: {
       orderAccountId: guid('The customer or prospect (list_accounts).'),
       quotationDate: dateSchema.optional().describe('Quotation date, YYYY-MM-DD (default today).'),
-      dueDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+      dueDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.').meta({ title: 'Gyldig til' }),
       closingDate: dateSchema.optional().describe('Expected decision date, YYYY-MM-DD.'),
       deliveryDate: dateSchema.optional().describe('Delivery date, YYYY-MM-DD.'),
       currency: currency.optional(),
@@ -1051,7 +1088,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     inputShape: {
       quotationId: guid('The quotation.'),
       quotationDate: dateSchema.optional().describe('Quotation date, YYYY-MM-DD.'),
-      dueDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+      dueDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.').meta({ title: 'Gyldig til' }),
       closingDate: dateSchema.optional().describe('Expected decision date, YYYY-MM-DD.'),
       deliveryDate: dateSchema.optional().describe('Delivery date, YYYY-MM-DD.'),
       ...salesHeaderUpdate,
@@ -1359,7 +1396,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     name: 'exact_create_item',
     title: 'Create item (Exact Online)',
     description: `Create an item (a good or a service). ${WRITE_NOTE}`,
-    inputShape: { code: code(30, 'KOFFIE').describe('Item code (unique).'), ...itemFields, description: text(60).min(1).describe('Description (name).') },
+    inputShape: { code: code(30, 'KOFFIE').describe('Item code (unique).').meta({ title: 'Varenummer' }), ...itemFields, description: text(60).min(1).describe('Description (name).') },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created item.',
@@ -1371,7 +1408,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     name: 'exact_update_item',
     title: 'Update item (Exact Online)',
     description: `Change fields of an item; the answer holds the old values under before. ${WRITE_NOTE}`,
-    inputShape: { itemId: guid('The item.'), code: code(30, 'KOFFIE').optional().describe('Item code.'), ...itemFields },
+    inputShape: { itemId: guid('The item.'), code: code(30, 'KOFFIE').optional().describe('Item code.').meta({ title: 'Varenummer' }), ...itemFields },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Updated item.',
@@ -1403,9 +1440,9 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     title: 'Create project (Exact Online)',
     description: `Create a project. ${WRITE_NOTE}`,
     inputShape: {
-      code: code(30, 'P2026-01').describe('Project code.'),
+      code: code(30, 'P2026-01').describe('Project code.').meta({ title: 'Projektnummer' }),
       description: text(255).min(1).describe('Description.'),
-      type: z.literal(PROJECT_TYPES).describe('1 campaign, 2 fixed price, 3 time and material, 4 non billable, 5 prepaid.'),
+      type: z.literal(PROJECT_TYPES).describe('1 campaign, 2 fixed price, 3 time and material, 4 non billable, 5 prepaid.').meta({ title: 'Projekttype' }),
       ...projectFields,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -1455,7 +1492,11 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     name: 'exact_create_time_transaction',
     title: 'Write time (Exact Online)',
     description: `Write hours on a project or a customer, as a draft or submitted for approval. ${WRITE_NOTE}`,
-    inputShape: { itemId: guid('The hour type (an item that is time, list_items).'), ...timeFields, quantity: z.number().finite().min(-1000).max(1000).describe('Hours.') },
+    inputShape: {
+      itemId: guid('The hour type (an item that is time, list_items).').meta({ title: 'Timetype' }),
+      ...timeFields,
+      quantity: z.number().finite().min(-1000).max(1000).describe('Hours.').meta({ title: 'Timer' }),
+    },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Wrote time.',
@@ -1468,7 +1509,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     name: 'exact_update_time_transaction',
     title: 'Update time entry (Exact Online)',
     description: `Change a time entry that is a draft or rejected, or submit it; refused once it is submitted or final. ${WRITE_NOTE}`,
-    inputShape: { timeTransactionId: guid('The time entry.'), itemId: guid('The hour type.').optional(), ...timeFields },
+    inputShape: { timeTransactionId: guid('The time entry.'), itemId: guid('The hour type.').optional().meta({ title: 'Timetype' }), ...timeFields },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Updated time entry.',
@@ -1539,7 +1580,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     description: `Create a document (for example a purchase invoice to book, or a contract) on a relation or project; attach the file with attach_file. ${WRITE_NOTE}`,
     inputShape: {
       subject: text(200).min(1).describe('Subject.'),
-      type: z.number().int().min(1).max(100_000).describe('Document type (list_document_types).'),
+      type: z.number().int().min(1).max(100_000).describe('Document type (list_document_types).').meta({ title: 'Dokumenttype' }),
       documentDate: dateSchema.optional().describe('Document date, YYYY-MM-DD.'),
       accountId: guid('The relation.').optional(),
       contactId: guid('The contact person.').optional(),
@@ -1582,7 +1623,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     name: 'exact_get_balance_sheet',
     title: 'Balance sheet (Exact Online)',
     description:
-      'The balance sheet accounts for a financial year (ReportingBalance, balance type B) in a fixed form: per general ledger account id, code, description, debit, credit and amount (debit minus credit), the periods added up; totals; the administration’s currency; the year, the periods and their first and last date. Period 0 holds the opening balances, so without fromPeriod the amounts are the balances at the end of toPeriod. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads.',
+      'The balance sheet accounts for a financial year (ReportingBalance, balance type B) in a fixed form: per general ledger account id, code, description, debit, credit and amount (debit minus credit), the periods added up; totals; the administration’s currency; the year, the periods and their first and last date. Period 0 holds the opening balances, so without fromPeriod the amounts are the balances at the end of toPeriod. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads. For a trial balance (saldobalance) with every account, opening balance, movement and closing balance, use get_trial_balance.',
     inputShape: {
       year: year.describe('Financial year.'),
       fromPeriod: z.number().int().min(0).max(99).optional().describe('First period (0 the opening balances; default all).'),
@@ -1600,7 +1641,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     name: 'exact_get_profit_and_loss',
     title: 'Profit and loss (Exact Online)',
     description:
-      'The profit and loss accounts for a financial year (ReportingBalance, balance type W) in a fixed form: per general ledger account id, code, description, debit, credit and amount (debit minus credit), the periods added up; totals with profit (credit minus debit: positive a profit, negative a loss); the administration’s currency; the year, the periods and their first and last date. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads.',
+      'The profit and loss accounts for a financial year (ReportingBalance, balance type W) in a fixed form: per general ledger account id, code, description, debit, credit and amount (debit minus credit), the periods added up; totals with profit (credit minus debit: positive a profit, negative a loss); the administration’s currency; the year, the periods and their first and last date. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads. For a trial balance (saldobalance) with every account, opening balance, movement and closing balance, use get_trial_balance.',
     inputShape: {
       year: year.describe('Financial year.'),
       fromPeriod: period.optional().describe('First period (default all).'),
@@ -1613,6 +1654,24 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     upstream: [READ('/financial/ReportingBalance'), READ('/system/Divisions'), READ('/financial/FinancialPeriods')],
     check: periodOrder,
     handler: async (client, input) => reportingBalanceReport(client, 'W', input as { year: number; fromPeriod?: number; toPeriod?: number }),
+  }),
+  defineTool({
+    name: 'exact_get_trial_balance',
+    title: 'Trial balance (Exact Online)',
+    description:
+      'The trial balance (saldobalance, proefbalans) for a financial year in a fixed form: every general ledger account, balance sheet and profit and loss alike, with id, code, description, balance type, opening balance, debit, credit, movement and closing balance; totals; the administration’s currency; the year, the periods and their first and last date (ReportingBalance). The opening balance is the balance before fromPeriod: for balance sheet accounts from the opening balances in period 0, for profit and loss accounts from the year’s earlier periods. Debit, credit and movement cover fromPeriod to toPeriod, and the closing balance is the opening balance plus the movement. Amounts are debit minus credit. Without periods it covers the whole year. A financial year need not be a calendar year. complete is false when the report has more rows than one answer reads.',
+    inputShape: {
+      year: year.describe('Financial year.'),
+      fromPeriod: period.optional().describe('First period of the movement (default 1: the opening balance is then the year’s opening balances).'),
+      toPeriod: period.optional().describe('Last period (default all).'),
+    },
+    outputShape: trialBalanceShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Fetched the trial balance.',
+    upstream: [READ('/financial/ReportingBalance'), READ('/system/Divisions'), READ('/financial/FinancialPeriods')],
+    check: periodOrder,
+    handler: async (client, input) => trialBalanceReport(client, input as { year: number; fromPeriod?: number; toPeriod?: number }),
   }),
 
   // -------------------------------------------------------------------------
@@ -1651,7 +1710,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     inputShape: {
       invoiceId: guid('The sales invoice.'),
       add: z.array(invoiceLine).min(1).max(100).optional().describe('New lines.'),
-      update: z.array(invoiceLine.partial().extend({ lineId: guid('The line (ID from get_sales_invoice).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      update: z.array(invoiceLine.partial().extend(titled({ lineId: guid('The line (ID from get_sales_invoice).') }))).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
       remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -1679,7 +1738,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     inputShape: {
       orderId: guid('The sales order.'),
       add: z.array(orderLine).min(1).max(100).optional().describe('New lines.'),
-      update: z.array(orderLine.partial().extend({ lineId: guid('The line (ID from get_sales_order).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      update: z.array(orderLine.partial().extend(titled({ lineId: guid('The line (ID from get_sales_order).') }))).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
       remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -1707,7 +1766,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     inputShape: {
       quotationId: guid('The quotation.'),
       add: z.array(quotationLine).min(1).max(100).optional().describe('New lines.'),
-      update: z.array(quotationLine.partial().extend({ lineId: guid('The line (ID from get_quotation).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      update: z.array(quotationLine.partial().extend(titled({ lineId: guid('The line (ID from get_quotation).') }))).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
       remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -1813,7 +1872,7 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     description: `Change or remove lines of a purchase order that is open (order status 10); a line that was received or invoiced, wholly or in part, is refused, and an order keeps at least one line. Exact takes no new line on an existing order: make a new order for it. Each change is sent once; if one fails, the error says what was done before it. ${WRITE_NOTE}`,
     inputShape: {
       purchaseOrderId: guid('The purchase order.'),
-      update: z.array(purchaseOrderLine.partial().extend({ lineId: guid('The line (ID from get_purchase_order).') })).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
+      update: z.array(purchaseOrderLine.partial().extend(titled({ lineId: guid('The line (ID from get_purchase_order).') }))).min(1).max(100).optional().describe('Lines to change: lineId and the fields to change.'),
       remove: z.array(guid('A line to remove.')).min(1).max(100).optional().describe('Lines to remove.'),
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
@@ -1931,12 +1990,12 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       itemId: guid('The item (list_items).'),
       price: money.describe('Price per unit, excluding VAT.'),
       currency: currency.optional(),
-      accountId: guid('A customer, for a price agreement with that customer.').optional(),
+      accountId: guid('A customer, for a price agreement with that customer.').optional().meta({ title: 'Kunde' }),
       projectId: guid('A project, for a price on that project.').optional(),
-      quantity: z.number().finite().min(0).max(1_000_000).optional().describe('Minimum quantity the price applies from.'),
+      quantity: z.number().finite().min(0).max(1_000_000).optional().describe('Minimum quantity the price applies from.').meta({ title: 'Fra antal' }),
       unit: code(8, 'pc').optional().describe('Unit code (default the item’s).'),
-      startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.'),
-      endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+      startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.').meta({ title: 'Gyldig fra' }),
+      endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.').meta({ title: 'Gyldig til' }),
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1953,9 +2012,9 @@ export const EXACT_TOOLS: ToolDefinition[] = [
     inputShape: {
       priceId: guid('The sales price (list_sales_item_prices).'),
       price: money.optional().describe('Price per unit, excluding VAT.'),
-      quantity: z.number().finite().min(0).max(1_000_000).optional().describe('Minimum quantity.'),
-      startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.'),
-      endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.'),
+      quantity: z.number().finite().min(0).max(1_000_000).optional().describe('Minimum quantity.').meta({ title: 'Fra antal' }),
+      startDate: dateSchema.optional().describe('Valid from, YYYY-MM-DD.').meta({ title: 'Gyldig fra' }),
+      endDate: dateSchema.optional().describe('Valid until, YYYY-MM-DD.').meta({ title: 'Gyldig til' }),
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -2012,7 +2071,10 @@ export const EXACT_TOOLS: ToolDefinition[] = [
       employeeId: guid('The employee (list_employees).'),
       payrollYear: year.describe('Payroll year.'),
       payrollPeriod: z.number().int().min(1).max(53).describe('Payroll period.'),
-      type: z.enum(Object.keys(VARIABLE_MUTATION_TYPES) as [VariableMutationType]).describe('What is entered: days_worked, hours_worked, days_ill, hours_ill, days_leave, hours_leave and the other kinds of leave.'),
+      type: z
+        .enum(Object.keys(VARIABLE_MUTATION_TYPES) as [VariableMutationType])
+        .describe(`What is entered, one of: ${Object.keys(VARIABLE_MUTATION_TYPES).join(', ')}.`)
+        .meta({ title: 'Slags' }),
       value: z.number().finite().min(-1000).max(1000).describe('The number of days or hours.'),
       description: text(255).optional().describe('Description.'),
       notes: text(4000).optional().describe('Notes.'),

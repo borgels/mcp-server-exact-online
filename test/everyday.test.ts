@@ -461,6 +461,7 @@ describe('overviews in a fixed form', () => {
       'get_financial_overview',
       'get_profit_and_loss',
       'get_project_overview',
+      'get_trial_balance',
     ]);
     for (const entry of exactToolCatalog.filter(e => e.outputSchema)) {
       expect(entry.outputSchema!.type).toBe('object');

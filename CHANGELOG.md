@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Every field of every change tool has a short title in Danish (JSON Schema `title`), also the fields of lines, so a
+  host that shows a change to a person before it is sent can show "Navn", "Bemærkning" or "Kan faktureres" instead of
+  the field names. Fields with fixed values list each value in their description. A test fails when a field of a change
+  tool has no title (#35).
+- `exact_create_account` and `exact_update_account` take the country as an ISO 3166-1 alpha-2 code (`DK`, `NL`, `DE`),
+  written in capitals whichever way it is given; a code that is not in ISO 3166-1 is refused before anything is sent
+  (#35).
+- `exact_get_trial_balance`: the trial balance (saldobalance) for a financial year in a fixed form, read only. Every
+  general ledger account, balance sheet and profit and loss alike, with its opening balance (before the first period
+  asked for; period 0 holds the opening balances), debit, credit and movement in the periods asked for, and the closing
+  balance, with totals, the currency and the dates of the periods. The balance sheet and the profit and loss point to it
+  (#35).
 - The client secret is admitted from 12 characters: Exact Online's App Center gives an app a client secret of 12
   printable characters, and a gateway could not be created with it (16 were needed). Every other secret still needs
   16. Released on the 0.1 line as 0.1.2.

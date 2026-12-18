@@ -476,6 +476,32 @@ describe('documents', () => {
   });
 });
 
+describe('relations abroad', () => {
+  it('sends the country of a new or changed relation as an ISO 3166-1 alpha-2 code, in capitals', async () => {
+    const { gw, calls } = fake({
+      [`POST ${API}/crm/Accounts`]: { status: 201, body: { d: { ID: g(30), Name: 'Beispiel GmbH', Country: 'DE' } } },
+      [`GET ${at('/crm/Accounts', g(21))}`]: one({ ID: g(21), Name: 'Voorbeeld B.V.', Country: 'NL' }),
+      [`PUT ${at('/crm/Accounts', g(21))}`]: { status: 204 },
+    });
+    const created = await gw.callTool('create_account', { name: 'Beispiel GmbH', country: 'de', city: 'Hamburg', status: 'customer' });
+    expect(created.isError, texts(created).join(' ')).toBeUndefined();
+    expect(calls()[0]!.body).toEqual({ Name: 'Beispiel GmbH', Country: 'DE', City: 'Hamburg', Status: 'C' });
+    const updated = await gw.callTool('update_account', { accountId: g(21), country: 'DK' });
+    expect(updated.isError, texts(updated).join(' ')).toBeUndefined();
+    expect(calls().find(call => call.method === 'PUT')!.body).toEqual({ Country: 'DK' });
+  });
+
+  it('refuses a country that is not an ISO 3166-1 alpha-2 code before anything is sent', async () => {
+    const { gw, fetchImpl } = fake({});
+    for (const country of ['XX', 'DNK', 'Danmark', 'D', 'UK', '']) {
+      const result = await gw.callTool('create_account', { name: 'Testkunde', country });
+      expect(result.isError, country).toBe(true);
+    }
+    expect((await gw.callTool('update_account', { accountId: g(21), country: 'EU' })).isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe('the write gate', () => {
   it('refuses every write when writes are off, without sending anything', async () => {
     const { gw, fetchImpl } = fake({}, {});

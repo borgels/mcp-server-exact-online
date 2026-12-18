@@ -556,6 +556,32 @@ const balanceReportShape = (report: 'balance_sheet' | 'profit_and_loss') => ({
 export const balanceSheetShape = balanceReportShape('balance_sheet');
 export const profitAndLossShape = balanceReportShape('profit_and_loss');
 
+export const trialBalanceShape = {
+  report: z.literal('trial_balance'),
+  financialYear: z.number().int(),
+  fromPeriod: z.number().int().nullable(),
+  toPeriod: z.number().int().nullable(),
+  startDate: isoDateString().nullable(),
+  endDate: isoDateString().nullable(),
+  currency: currencyCode().nullable(),
+  accounts: z.array(
+    z.strictObject({
+      glAccountId: z.string().nullable(),
+      code: z.string().nullable(),
+      description: z.string().nullable(),
+      balanceType: z.enum(['balance_sheet', 'profit_and_loss']),
+      opening: decimal(),
+      debit: decimal(),
+      credit: decimal(),
+      movement: decimal(),
+      closing: decimal(),
+    }),
+  ),
+  totals: z.strictObject({ opening: decimal(), debit: decimal(), credit: decimal(), movement: decimal(), closing: decimal() }),
+  complete: z.boolean(),
+  note: z.string().optional(),
+};
+
 const agingShape = (report: 'aged_receivables' | 'aged_payables') => ({
   report: z.literal(report),
   ageGroups: z.array(z.string().nullable()).length(4),

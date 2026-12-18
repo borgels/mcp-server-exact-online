@@ -241,3 +241,51 @@ describe('default client', () => {
     expect(getDefaultClient()).toBe(first);
   });
 });
+
+describe('titles on the fields of the change tools (issue #35)', () => {
+  type Schema = { properties?: Record<string, Schema>; items?: Schema; title?: unknown; description?: unknown; enum?: unknown[]; const?: unknown; anyOf?: Schema[]; oneOf?: Schema[]; allOf?: Schema[] };
+
+  /** Every property at every depth of a JSON Schema (nested objects, lists and alternatives), with its path. */
+  function properties(schema: Schema, path: string): Array<[string, Schema]> {
+    const out: Array<[string, Schema]> = [];
+    for (const [key, value] of Object.entries(schema.properties ?? {})) out.push([`${path}.${key}`, value], ...properties(value, `${path}.${key}`));
+    if (schema.items) out.push(...properties(schema.items, `${path}[]`));
+    for (const alternative of [...(schema.anyOf ?? []), ...(schema.oneOf ?? []), ...(schema.allOf ?? [])]) out.push(...properties(alternative, path));
+    return out;
+  }
+
+  const changeTools = () => exactGatewayTools.filter(tool => tool.riskLevel !== 'read');
+
+  it('gives every field of every change tool, also nested and in lists, a short title', () => {
+    expect(changeTools().length).toBeGreaterThan(30);
+    const fields = changeTools().flatMap(tool => properties(tool.inputSchema as Schema, tool.name));
+    expect(fields.length).toBeGreaterThan(300);
+    const withoutTitle = fields.filter(([, field]) => typeof field.title !== 'string' || field.title.trim() === '' || field.title.length > 40).map(([path]) => path);
+    expect(withoutTitle).toEqual([]);
+  });
+
+  it('describes every fixed value of a field, so a value can be shown as text', () => {
+    const fields = changeTools().flatMap(tool => properties(tool.inputSchema as Schema, tool.name));
+    const fixed = fields.filter(([, field]) => Array.isArray(field.enum) || field.const !== undefined);
+    expect(fixed.length).toBeGreaterThan(5);
+    for (const [path, field] of fixed) {
+      expect(typeof field.description, path).toBe('string');
+      for (const value of field.enum ?? [field.const]) expect(field.description as string, `${path}: ${String(value)}`).toContain(String(value));
+    }
+  });
+
+  it('lists the titles on the MCP server too, in Danish', async () => {
+    const { mcpClient } = await connect();
+    const { tools } = await mcpClient.listTools();
+    const fieldsOf = (name: string) => (tools.find(tool => tool.name === name)?.inputSchema as Schema).properties ?? {};
+    const account = fieldsOf('exact_create_account');
+    expect(account.name?.title).toBe('Navn');
+    expect(account.remarks?.title).toBe('Bemærkning');
+    expect(account.isSales?.title).toBe('Kan faktureres');
+    expect(account.country?.title).toBe('Land');
+    expect(fieldsOf('exact_create_sales_invoice').lines?.items?.properties?.description?.title).toBe('Linjetekst');
+    expect(fieldsOf('exact_create_time_transaction').quantity?.title).toBe('Timer');
+    // Read tools are left as they are.
+    expect(fieldsOf('exact_list_accounts').search?.title).toBeUndefined();
+  });
+});

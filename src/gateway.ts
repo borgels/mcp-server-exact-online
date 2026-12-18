@@ -186,6 +186,8 @@ export interface GatewayToolCatalogEntry {
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
   readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** Where a tool that puts a file into Exact takes it (see GatewayFileField). */
+  readonly file?: GatewayFileField;
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
    * True when the tool can read more than its name says (anything in the

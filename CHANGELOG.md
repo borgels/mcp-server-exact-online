@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Every field of every change tool has a short title in Danish (JSON Schema `title`), also the fields of lines, so a
   host that shows a change to a person before it is sent can show "Navn", "Bemærkning" or "Kan faktureres" instead of

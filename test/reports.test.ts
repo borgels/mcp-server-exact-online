@@ -1,6 +1,7 @@
 // Reports in a fixed form: the balance sheet, the profit and loss and the aging lists are read page by page and given
 // as named fields per account, totals, the currency and the period, never as Exact's own rows. Made-up figures.
 import { describe, expect, it } from 'vitest';
+import { exactToolCatalog } from '../src/gateway.js';
 import { API, DIVISION, g, stubFetch, testGateway, texts, type Stub } from './helpers.js';
 
 const KEY = 'rT9-qq7Lm2-Zp4Vw8Jk'; // gitleaks:allow (a test value, not a key)
@@ -134,6 +135,82 @@ describe('balance sheet', () => {
       complete: true,
     });
     expect(result.structuredContent).not.toHaveProperty('totals.profit');
+  });
+});
+
+describe('trial balance', () => {
+  it('gives every account with its opening balance, the movement in the periods asked for and the closing balance', async () => {
+    const { gw, queries } = fake({
+      ...DIVISIONS,
+      ...PERIODS,
+      [`GET ${API}/financial/ReportingBalance`]: list([
+        row(10, '1000', 0, 500, 0, 'B'),
+        row(10, '1000', 1, 100, 0, 'B'),
+        row(10, '1000', 2, 50, 20, 'B'),
+        row(10, '1000', 3, 0, 10, 'B'),
+        row(16, '1600', 0, 0, 500, 'B'),
+        row(16, '1600', 3, 0, 120.4, 'B'),
+        row(80, '8000', 1, 0, 100),
+        row(80, '8000', 2, 0, 200.2),
+        row(40, '4000', 2, 300.6, 0),
+        // Outside what was asked for, whatever an answer holds: a later period, another year, no balance type.
+        row(40, '4000', 4, 999, 0),
+        { ...row(40, '4000', 2, 999, 0), ReportingYear: 2025 },
+        { ...row(40, '4000', 2, 999, 0), BalanceType: null },
+      ]),
+    });
+    const result = await gw.callTool('get_trial_balance', { year: 2026, fromPeriod: 2, toPeriod: 3 });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    expect(queries()[0]!.query.$filter).toBe('ReportingYear eq 2026 and ReportingPeriod le 3');
+    expect(result.structuredContent).toEqual({
+      report: 'trial_balance',
+      financialYear: 2026,
+      fromPeriod: 2,
+      toPeriod: 3,
+      startDate: '2025-08-01',
+      endDate: '2025-09-30',
+      currency: 'EUR',
+      accounts: [
+        { glAccountId: g(10), code: '1000', description: 'Account 1000', balanceType: 'balance_sheet', opening: '600.00', debit: '50.00', credit: '30.00', movement: '20.00', closing: '620.00' },
+        { glAccountId: g(16), code: '1600', description: 'Account 1600', balanceType: 'balance_sheet', opening: '-500.00', debit: '0.00', credit: '120.40', movement: '-120.40', closing: '-620.40' },
+        { glAccountId: g(40), code: '4000', description: 'Account 4000', balanceType: 'profit_and_loss', opening: '0.00', debit: '300.60', credit: '0.00', movement: '300.60', closing: '300.60' },
+        { glAccountId: g(80), code: '8000', description: 'Account 8000', balanceType: 'profit_and_loss', opening: '-100.00', debit: '0.00', credit: '200.20', movement: '-200.20', closing: '-300.20' },
+      ],
+      totals: { opening: '0.00', debit: '350.60', credit: '350.60', movement: '0.00', closing: '0.00' },
+      complete: true,
+    });
+  });
+
+  it('covers the whole year without periods: the opening balance is period 0', async () => {
+    const { gw, queries } = fake({
+      ...DIVISIONS,
+      [`GET ${API}/financial/ReportingBalance`]: list([row(10, '1000', 0, 500, 0, 'B'), row(10, '1000', 7, 25, 0, 'B'), row(80, '8000', 1, 0, 25)]),
+    });
+    const result = await gw.callTool('get_trial_balance', { year: 2026 });
+    expect(result.isError, texts(result).join(' ')).toBeUndefined();
+    expect(queries()[0]!.query.$filter).toBe('ReportingYear eq 2026');
+    expect(result.structuredContent).toMatchObject({
+      fromPeriod: null,
+      toPeriod: null,
+      accounts: [
+        { code: '1000', opening: '500.00', movement: '25.00', closing: '525.00' },
+        { code: '8000', opening: '0.00', movement: '-25.00', closing: '-25.00' },
+      ],
+      totals: { opening: '500.00', movement: '0.00', closing: '500.00' },
+    });
+  });
+
+  it('refuses a period range that runs backwards, and is a read-only tool found by the word saldobalance', async () => {
+    const { gw, queries } = fake({});
+    expect((await gw.callTool('get_trial_balance', { year: 2026, fromPeriod: 5, toPeriod: 2 })).isError).toBe(true);
+    expect((await gw.callTool('get_trial_balance', { year: 2026, fromPeriod: 0 })).isError).toBe(true);
+    expect(queries()).toEqual([]);
+    const entry = exactToolCatalog.find(tool => tool.name === 'get_trial_balance')!;
+    expect(entry.riskLevel).toBe('read');
+    expect(entry.enabledByDefault).toBe(true);
+    for (const name of ['get_trial_balance', 'get_balance_sheet', 'get_profit_and_loss']) {
+      expect(exactToolCatalog.find(tool => tool.name === name)!.description, name).toMatch(/trial balance \(saldobalance/);
+    }
   });
 });
 

@@ -361,6 +361,7 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   attach_file: { documentId: g(15), fileName: 'factuur.pdf', contentBase64: 'JVBERi0xLjQK' },
   get_balance_sheet: { year: 2026 },
   get_profit_and_loss: { year: 2026, fromPeriod: 1, toPeriod: 10 },
+  get_trial_balance: { year: 2026, fromPeriod: 4, toPeriod: 10 },
   list_employees: { activeOnly: true },
   list_employments: {},
   change_sales_invoice_lines: { invoiceId: g(3), add: [itemLine] },

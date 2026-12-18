@@ -143,6 +143,95 @@ export async function reportingBalanceReport(
   };
 }
 
+interface TrialBalanceAccount {
+  glAccountId: string | null;
+  code: string | null;
+  description: string | null;
+  balanceType: 'balance_sheet' | 'profit_and_loss';
+  /** In cents while adding up. */
+  opening: number;
+  debit: number;
+  credit: number;
+  movement: number;
+}
+
+/**
+ * The trial balance (saldobalance) for a financial year and a range of its periods: every general ledger account
+ * with rows in ReportingBalance, balance sheet (B) and profit and loss (W) alike. `opening` is the balance before
+ * fromPeriod (the periods before it, period 0 holding the opening balances of the balance sheet), `debit`, `credit`
+ * and `movement` cover fromPeriod to toPeriod, and `closing` is opening plus movement. Amounts are debit minus
+ * credit, as Exact gives them.
+ */
+export async function trialBalanceReport(client: UpstreamClient, input: { year: number; fromPeriod?: number; toPeriod?: number }): Promise<Json> {
+  if (input.fromPeriod !== undefined && input.toPeriod !== undefined && input.toPeriod < input.fromPeriod) {
+    throw new Error('toPeriod is before fromPeriod.');
+  }
+  const fromPeriod = input.fromPeriod ?? 1;
+  const { rows, complete } = await allRows(client, 'reportingBalance', [
+    eqNumber('ReportingYear', input.year),
+    input.toPeriod === undefined ? undefined : `ReportingPeriod le ${Math.trunc(input.toPeriod)}`,
+  ]);
+  const byAccount = new Map<string, TrialBalanceAccount>();
+  for (const row of rows) {
+    // Only rows of the year and periods asked for, with a balance type Exact defines, are counted.
+    if (row.ReportingYear !== input.year || (row.BalanceType !== 'B' && row.BalanceType !== 'W')) continue;
+    const period = row.ReportingPeriod;
+    if (typeof period !== 'number' || (input.toPeriod !== undefined && period > input.toPeriod)) continue;
+    const balanceType = row.BalanceType === 'B' ? 'balance_sheet' : 'profit_and_loss';
+    const glAccountId = isGuid(row.GLAccount) ? row.GLAccount.toLowerCase() : null;
+    const code = textOf(row.GLAccountCode);
+    const keyOf = glAccountId ?? `code:${code ?? ''}`;
+    const entry = byAccount.get(keyOf) ?? {
+      glAccountId,
+      code,
+      description: textOf(row.GLAccountDescription),
+      balanceType,
+      opening: 0,
+      debit: 0,
+      credit: 0,
+      movement: 0,
+    };
+    if (period < fromPeriod) {
+      entry.opening += toCents(row.Amount);
+    } else {
+      entry.debit += toCents(row.AmountDebit);
+      entry.credit += toCents(row.AmountCredit);
+      entry.movement += toCents(row.Amount);
+    }
+    byAccount.set(keyOf, entry);
+  }
+  const entries = [...byAccount.values()].sort((a, b) => (a.code ?? '').localeCompare(b.code ?? '', 'en', { numeric: true }));
+  const accounts = entries.map(entry => ({
+    ...entry,
+    opening: fromCents(entry.opening),
+    debit: fromCents(entry.debit),
+    credit: fromCents(entry.credit),
+    movement: fromCents(entry.movement),
+    closing: fromCents(entry.opening + entry.movement),
+  }));
+  const sum = (key: 'opening' | 'debit' | 'credit' | 'movement') => entries.reduce((total, entry) => total + entry[key], 0);
+  const [currency, dates] = await Promise.all([divisionCurrency(client), periodDates(client, input.year, fromPeriod, input.toPeriod)]);
+  return {
+    report: 'trial_balance',
+    financialYear: input.year,
+    fromPeriod: input.fromPeriod ?? null,
+    toPeriod: input.toPeriod ?? null,
+    startDate: dates.startDate,
+    endDate: dates.endDate,
+    currency,
+    accounts,
+    totals: {
+      opening: fromCents(sum('opening')),
+      debit: fromCents(sum('debit')),
+      credit: fromCents(sum('credit')),
+      movement: fromCents(sum('movement')),
+      closing: fromCents(sum('opening') + sum('movement')),
+    },
+    complete,
+    ...(complete ? {} : { note: REPORT_INCOMPLETE }),
+  };
+}
+
 const AGE_GROUPS = [1, 2, 3, 4] as const;
 
 /**

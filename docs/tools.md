@@ -9,7 +9,7 @@ Every tool, what it refuses, and how the server deals with Exact Online's limits
 | `exact_check_connection` | Whether Exact accepts the access and the connected user can open the administration; on failure a reason code and what to do. |
 | `exact_get_division` | The administration: number, name, country, currency, status, VAT and Chamber of Commerce number. |
 | `exact_list_accounts` / `exact_get_account` | Relations (customers, suppliers, prospects), by name or code. |
-| `exact_create_account` / `exact_update_account` *(write)* | Create or change a relation (no bank details); the change answers with the old values. |
+| `exact_create_account` / `exact_update_account` *(write)* | Create or change a relation (no bank details), with its country as an ISO 3166-1 alpha-2 code; the change answers with the old values. |
 | `exact_list_contacts` / `exact_get_contact` | Contact persons at relations. |
 | `exact_create_contact` / `exact_update_contact` *(write)* | Add or change a contact person. |
 | `exact_list_sales_invoices` / `exact_get_sales_invoice` | Sales invoices and credit notes in the invoicing module, with lines. |
@@ -46,6 +46,7 @@ Every tool, what it refuses, and how the server deals with Exact Online's limits
 | `exact_list_documents` / `exact_get_document` / `exact_list_document_types` | Documents and the names and sizes of their files. |
 | `exact_create_document` / `exact_attach_file` *(write)* | File a document and attach a file to it (at most 7 MB). |
 | `exact_get_balance_sheet` / `exact_get_profit_and_loss` | A financial year's balance sheet or profit and loss in a fixed form: per account debit, credit and amount over the periods asked for, totals (with profit), the currency, and the year, periods and their dates (a financial year need not be a calendar year). |
+| `exact_get_trial_balance` | The trial balance (saldobalance) for a financial year in a fixed form: every account with opening balance, debit, credit, movement and closing balance over the periods asked for, totals, the currency, and the year, periods and their dates. |
 | `exact_list_employees` / `exact_list_employments` | Employees and employments, read only; private details and identification numbers are not listed. |
 | `exact_change_sales_invoice_lines` / `exact_change_sales_order_lines` / `exact_change_quotation_lines` *(write)* | Add, change and remove lines of an invoice that is not processed, an order that is open or partly delivered (never a line delivered or invoiced), or a quotation that is a draft or open. Each change is sent once; on a failure the error says what was done before it. |
 | `exact_list_purchase_invoices` / `exact_get_purchase_invoice` | Purchase invoices in the purchase module, with lines. |

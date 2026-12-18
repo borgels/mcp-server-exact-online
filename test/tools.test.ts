@@ -243,14 +243,14 @@ describe('default client', () => {
 });
 
 describe('titles on the fields of the change tools (issue #35)', () => {
-  type Schema = { properties?: Record<string, Schema>; items?: Schema; title?: unknown; description?: unknown; enum?: unknown[]; const?: unknown; anyOf?: Schema[] };
+  type Schema = { properties?: Record<string, Schema>; items?: Schema; title?: unknown; description?: unknown; enum?: unknown[]; const?: unknown; anyOf?: Schema[]; oneOf?: Schema[]; allOf?: Schema[] };
 
   /** Every property at every depth of a JSON Schema (nested objects, lists and alternatives), with its path. */
   function properties(schema: Schema, path: string): Array<[string, Schema]> {
     const out: Array<[string, Schema]> = [];
     for (const [key, value] of Object.entries(schema.properties ?? {})) out.push([`${path}.${key}`, value], ...properties(value, `${path}.${key}`));
     if (schema.items) out.push(...properties(schema.items, `${path}[]`));
-    for (const alternative of schema.anyOf ?? []) out.push(...properties(alternative, path));
+    for (const alternative of [...(schema.anyOf ?? []), ...(schema.oneOf ?? []), ...(schema.allOf ?? [])]) out.push(...properties(alternative, path));
     return out;
   }
 
